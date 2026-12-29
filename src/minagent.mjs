@@ -36,6 +36,7 @@ import { createTodoList, formatTodos } from "./todos.mjs";
 import { GOAL_INSTRUCTIONS, runPersistentGoal } from "./persistent.mjs";
 import { runVerification } from "./verification.mjs";
 import { createWorktree } from "./worktree.mjs";
+import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs";
 import { createSandbox } from "./sandbox.mjs";
 import { setLanguage, t } from "./i18n.mjs";
 import { homedir } from "node:os";
@@ -79,6 +80,7 @@ let workspaceListLimit;
 let terminalMode;
 // Runs the model's commands and the verification in isolation; null with TERMINAL_SANDBOX=off.
 let sandbox = null;
+const backgroundProcesses = createBackgroundProcesses();
 let terminalCommandShell;
 let skillsMode;
 let mcpMode;
@@ -267,9 +269,10 @@ async function initializeConfiguration() {
 		getMcpConnections: () => mcpConnections,
 		getSignal: () => activeModelOperationController?.signal,
 		todoList,
+		checkProcess: (args) => backgroundProcesses.check(args, { signal: activeModelOperationController?.signal }),
 	});
 	if (terminalMode !== "off") {
-		tools.push(RUN_TERMINAL_TOOL);
+		tools.push(RUN_TERMINAL_TOOL, CHECK_PROCESS_TOOL);
 	}
 }
 
@@ -359,6 +362,7 @@ function runTerminalCommand(args) {
 	return executeTerminalCommand(args, {
 		terminalMode: commandMode, terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
 		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal, sandbox,
+		startBackground: (command) => backgroundProcesses.start(command, { shell: terminalCommandShell, cwd: rootDirectory, sandbox, signal: activeModelOperationController?.signal }),
 	});
 }
 
@@ -456,7 +460,7 @@ function printTurnStatus() {
 		used,
 		percent,
 		contextWindow: budget.contextWindow,
-		modes: `${t("status.modes", { input: inputModalities.join(" · "), terminal: terminalModeLabel(), approval: editApprovalLabel() })}${todoList.items.length > 0 ? t("status.tasks", todoProgress()) : ""}`,
+		modes: `${t("status.modes", { input: inputModalities.join(" · "), terminal: terminalModeLabel(), approval: editApprovalLabel() })}${todoList.items.length > 0 ? t("status.tasks", todoProgress()) : ""}${backgroundProcesses.running.length > 0 ? t("status.processes", { count: backgroundProcesses.running.length }) : ""}`,
 		changeHint,
 	});
 }
@@ -556,6 +560,11 @@ const slashCommands = [
 		name: "todos",
 		descriptionKey: "command.todos",
 		run: () => printTodoList(),
+	},
+	{
+		name: "processes",
+		descriptionKey: "command.processes",
+		run: (argument) => manageProcesses(argument),
 	},
 	{
 		name: "metrics",
@@ -1078,6 +1087,7 @@ async function printSavedSessions() {
 async function resumeSession(reference) {
 	await saveCurrentSession();
 	const session = await sessionStore.load(reference);
+	await backgroundProcesses.stopAll();
 	currentSession = { id: session.id, createdAt: session.createdAt };
 	todoList.restore(session.todos);
 	replaceConversation(session.messages, session.compactedSummary);
@@ -1092,8 +1102,31 @@ async function resumeSession(reference) {
 	}
 }
 
+async function manageProcesses(argument) {
+	const [action, id, ...rest] = argument.split(/\s+/).filter(Boolean);
+	const running = backgroundProcesses.running;
+	print("");
+	if ((action && action.toLowerCase() !== "stop") || rest.length > 0 || (id && !running.some((entry) => entry.id === id))) {
+		uiPrint(uiText(t("processes.usage"), "warning"));
+	} else if (action) {
+		const stopped = running.filter((entry) => !id || entry.id === id);
+		for (const entry of stopped) await backgroundProcesses.check({ id: entry.id, stop: true });
+		if (stopped.length > 0) pendingModelNotes.push(`The user stopped background processes: ${stopped.map((entry) => entry.id).join(", ")}.`);
+		uiPrint(uiText(stopped.length > 0 ? t("processes.stopped", { ids: stopped.map((entry) => entry.id).join(", ") }) : t("processes.none"), "muted"));
+		return;
+	}
+	if (running.length === 0) {
+		uiPrint(uiText(t("processes.none"), "muted"));
+		return;
+	}
+	uiPrint(uiText(t("processes.title"), "magenta", true));
+	for (const entry of running) uiPrint(`  ${uiText(entry.id, "cyan")} ${uiText(safeTerminalText(entry.command), "pale")}`);
+}
+
 async function startNewConversation() {
 	await saveCurrentSession();
+	// The new conversation knows nothing about them.
+	await backgroundProcesses.stopAll();
 	currentSession = sessionStore.create();
 	conversation.replace([], "");
 	readTracker.clear();
@@ -1597,6 +1630,8 @@ async function main() {
 	if (!commandLine.print) assertInteractiveTerminal();
 	await initializeConfiguration();
 	let removeWorktree = false;
+	// For an exit that skips the cleanup below; the processes are told to stop before MinAgent is gone.
+	process.once("exit", () => { void backgroundProcesses.stopAll(); });
 	try {
 		const featureWarnings = await initializeOptionalFeatures();
 		featureWarnings.push(...await reconcileContextWindow());
@@ -1847,6 +1882,8 @@ async function main() {
 			terminal.close();
 		}
 	} finally {
+		await backgroundProcesses.stopAll();
+		sandbox?.close();
 		await mcpConnections.close();
 		await finishWorktree(removeWorktree);
 		// Paused input can still keep the process alive after Ctrl+C.

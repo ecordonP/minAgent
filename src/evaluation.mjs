@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
+import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs";
 import { createCheckpointStore } from "./checkpoints.mjs";
 import { outsideReference } from "./command-scope.mjs";
 import { hardEvaluationTasks, runNode } from "./evaluation-hard-tasks.mjs";
@@ -92,6 +93,15 @@ export const evaluationTasks = [
 		files: { "build.mjs": 'for (let step = 1; step <= 4000; step += 1) console.log(`step ${step}: compiled module number ${step} without warnings`);\nconsole.log(`ERROR code E${(4000 * 7919) % 99991}`);\nprocess.exitCode = 1;\n' },
 		check: async (_root, answer) => answer.includes(`E${(4000 * 7919) % 99991}`),
 	},
+	{
+		name: "background-server",
+		mode: "build",
+		terminal: true,
+		request: "Start the server in server.mjs, request the path /code from it, and reply with the exact code that it returns. Stop the server when you finish. Do not change any file.",
+		// The code is different in every run and exists only once the server has answered.
+		files: { "server.mjs": 'import { randomBytes } from "node:crypto";\nimport { writeFileSync } from "node:fs";\nimport { createServer } from "node:http";\n\nconst server = createServer((request, response) => {\n\tif (request.url !== "/code") return response.writeHead(404).end("Not found");\n\tconst code = randomBytes(6).toString("hex");\n\twriteFileSync("last-code.log", code);\n\tresponse.end(code);\n});\nserver.listen(0, "127.0.0.1", () => console.log(`Listening on http://127.0.0.1:${server.address().port}`));\n' },
+		check: async (root, answer) => answer.includes(await readText(root, "last-code.log")),
+	},
 	...hardEvaluationTasks,
 ];
 
@@ -109,6 +119,7 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 			trace: [],
 		};
 		const started = performance.now();
+		const backgroundProcesses = createBackgroundProcesses();
 		try {
 			for (const [path, content] of Object.entries(task.files)) {
 				await mkdir(dirname(join(root, path)), { recursive: true });
@@ -128,15 +139,16 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 					if (!task.terminal) throw new Error("run_terminal is not available in this evaluation.");
 					const outside = outsideReference(String(args.command), root);
 					if (outside) return `Permission denied by the user. Commands may not refer to ${outside}, which is outside the workspace.`;
-					return runTerminalCommand(args, { terminalMode: "auto", terminalCommandShell: COMMAND_SHELL, rootDirectory: root, signal });
+					return runTerminalCommand(args, { terminalMode: "auto", terminalCommandShell: COMMAND_SHELL, rootDirectory: root, signal, startBackground: (command) => backgroundProcesses.start(command, { shell: COMMAND_SHELL, cwd: root, signal }) });
 				},
+				checkProcess: (args) => backgroundProcesses.check(args, { signal }),
 				getAgentMode: () => task.mode,
 				getInputModalities: () => ["text"],
 				getSkills: () => [],
 				getMcpConnections: () => ({ toolLookup: new Map() }),
 			});
 			const executeTrackedTool = withReadEvidence(readTracker, toolRunner.executeTool);
-			const tools = toolsForMode(task.terminal ? [...BUILTIN_TOOLS, RUN_TERMINAL_TOOL] : BUILTIN_TOOLS, task.mode);
+			const tools = toolsForMode(task.terminal ? [...BUILTIN_TOOLS, RUN_TERMINAL_TOOL, CHECK_PROCESS_TOOL] : BUILTIN_TOOLS, task.mode);
 			const base = buildBaseSystemPrompt({
 				workspaceName: "evaluation", workspaceListLimit: 0, terminalMode: task.terminal ? "auto" : "off", terminalCommandShell: task.terminal ? COMMAND_SHELL : "",
 				skillPromptContext: "", mcpConnections: { toolDefinitions: [], serverGuidance: [] },
@@ -175,7 +187,7 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 					return result;
 				},
 				onToolResult(name, args, result) {
-					const subject = String(args?.path ?? args?.pattern ?? args?.command ?? "").replace(/\s+/g, " ").slice(0, 100);
+					const subject = String(args?.path ?? args?.pattern ?? args?.command ?? args?.id ?? "").replace(/\s+/g, " ").slice(0, 100);
 					const failed = typeof result === "string" && result.startsWith("Error:");
 					stats.trace.push(`${stats.rounds}: ${name} ${subject}${failed ? ` -> ${redactLikelySecrets(result).slice(0, 160)}` : ""}`);
 					if (typeof result !== "string" || !result.startsWith("Error:")) return;
@@ -189,6 +201,7 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 			stats.error = redactLikelySecrets(error instanceof Error ? error.message : String(error));
 		} finally {
 			stats.elapsedMs = Math.round(performance.now() - started);
+			await backgroundProcesses.stopAll();
 			await rm(root, { recursive: true, force: true });
 		}
 		results.push(stats);

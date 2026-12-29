@@ -756,7 +756,7 @@ test("run_terminal lets a long command finish and keeps the start and end of its
 	assert.match(text, /^Exit code: 3\nfirst line\nlínea ñ 0\n/);
 	assert.match(text, /\nlínea ñ \d+\n\[\.\.\. \d+ bytes left out \.\.\.\]\nlínea ñ \d+\n/);
 	assert.match(text, /\nlínea ñ 19999\nthe error\nThe middle of the output was left out/);
-	assert.ok(Buffer.byteLength(text) < 50 * 1024);
+	assert.ok(Buffer.byteLength(text) < 17 * 1024);
 	assert.doesNotMatch(text, /\ufffd/);
 	assert.match(slow, /stopped after 1 seconds\. .*larger timeout_seconds \(at most 600\)/);
 	assert.equal(small, "Exit code: 0\n2");

@@ -5,6 +5,7 @@ import { access, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSandboxMode } from "../src/config.mjs";
+import { createBackgroundProcesses } from "../src/background.mjs";
 import { createSandbox } from "../src/sandbox.mjs";
 import { buildBaseSystemPrompt } from "../src/system-prompt.mjs";
 import { runTerminalCommand } from "../src/terminal-command.mjs";
@@ -64,6 +65,27 @@ test("the sandbox protects .git and links from every name that reaches them", { 
 	assert.equal(await readFile(join(root, "hard.txt"), "utf8"), "H\n");
 	await missing(join(base, "outside", "w.txt"));
 	await missing(join(root, "out"));
+});
+
+test("sandboxed commands reach a background server, which still has no other access", { skip }, async (t) => {
+	const { root, sandbox, run } = await createProject(t);
+	if (!sandbox.programs.includes("python3")) return t.skip("needs python3 in the sandbox");
+	const processes = createBackgroundProcesses();
+	t.after(async () => {
+		await processes.stopAll();
+		sandbox.close();
+	});
+	const started = await processes.start("echo partial > partial.txt; exec python3 -m http.server 8123 --bind 127.0.0.1", { cwd: root, sandbox });
+	assert.match(started, /^Process p1 is running/);
+	await writeFile(join(root, "a.txt"), "edited later\n");
+	const output = await run("python3 -c \"import urllib.request as u; print(u.urlopen('http://127.0.0.1:8123/a.txt').read().decode())\"; id -u; cat ../outside/secret.txt; timeout 2 bash -c 'echo > /dev/tcp/1.1.1.1/443'; echo kept > kept.txt");
+	assert.match(output, /edited later/);
+	assert.match(output, /\n[1-9]\d*\n/, "not root");
+	assert.match(output, /Network is unreachable/);
+	assert.doesNotMatch(output, /SECRET/);
+	assert.equal(await readFile(join(root, "kept.txt"), "utf8"), "kept\n");
+	assert.match(await processes.check({ id: "p1", stop: true }), /was stopped[\s\S]*file changes were discarded/);
+	await missing(join(root, "partial.txt"));
 });
 
 test("a sandboxed command that is stopped leaves no changes", { skip }, async (t) => {

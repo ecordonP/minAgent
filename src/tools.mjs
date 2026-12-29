@@ -149,12 +149,13 @@ export const RUN_TERMINAL_TOOL = {
 	type: "function",
 	function: {
 		name: "run_terminal",
-		description: "Run a shell command in the workspace and wait for it to finish. Each call starts a new shell in the workspace root, with no input; long output keeps its start and end.",
+		description: "Run a shell command in the workspace and wait for it to finish; for one that does not end, such as a server, use background: true. Each call starts a new shell in the workspace root, with no input; long output keeps its start and end.",
 		parameters: {
 			type: "object",
 			properties: {
 				command: { type: "string" },
 				timeout_seconds: { type: "integer", minimum: 1, maximum: MAX_COMMAND_TIMEOUT_SECONDS, description: `Stop the command after this time; defaults to ${DEFAULT_COMMAND_TIMEOUT_SECONDS}. Raise it for long builds, installs, or tests` },
+				background: { type: "boolean", description: "Leave the command running and return its process id for check_process" },
 			},
 			required: ["command"],
 		},
@@ -221,7 +222,7 @@ export function planFilePath(name) {
 
 // Runs one tool call: plan-mode guard, EDIT_MODE=ask approval, /undo checkpoints, terminal diff, and dispatch to the
 // workspace, run_terminal, skills, or MCP. Getters cover state that changes after startup.
-export function createToolRunner({ workspaceAccess, checkpoints, approvals, runTerminalCommand, getAgentMode, getInputModalities, getSkills, getMcpConnections, getSignal = () => undefined, todoList }) {
+export function createToolRunner({ workspaceAccess, checkpoints, approvals, runTerminalCommand, getAgentMode, getInputModalities, getSkills, getMcpConnections, getSignal = () => undefined, todoList, checkProcess }) {
 	async function executeTool(name, args) {
 		if (getAgentMode() === "plan" && !PLAN_MODE_TOOLS.has(name)) {
 			throw new Error(`Plan mode only reads the workspace and writes plans, so ${name} was not run. Put the change in your plan instead; the user switches to build mode with Tab.`);
@@ -301,6 +302,9 @@ export function createToolRunner({ workspaceAccess, checkpoints, approvals, runT
 				return workspaceAccess.deleteDirectory(args);
 			case "run_terminal":
 				return runTerminalCommand(args);
+			case "check_process":
+				if (!checkProcess) throw new Error("There are no background processes.");
+				return checkProcess(args);
 			case "read_plan":
 				return readPlan(args);
 			case "update_todos":

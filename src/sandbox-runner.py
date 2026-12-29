@@ -1,4 +1,5 @@
-# Runs one shell command with bubblewrap: python3 -I -c <this file> <workspace> <on|network> <command>
+# Runs one shell command with bubblewrap: python3 -I -c <this file> <workspace> <on|network|pid> <command>
+# With a pid, the command joins the network of that process (sandbox.mjs shareNetwork()).
 # (sandbox.mjs starts it, through wsl.exe on Windows). The command sees the system read-only and the workspace through
 # an overlay; when it ends, its changes are copied to the real workspace, except those to .git, whose configuration and
 # hooks would run outside the sandbox. Mounting the workspace writable would not protect .git: on Windows drives .GIT
@@ -6,6 +7,7 @@
 import os, re, shutil, signal, stat, struct, subprocess, sys, tempfile
 
 workspace, mode, command = sys.argv[1:4]
+user, group = os.getuid(), os.getgid()
 failures = []
 git_changed = False
 
@@ -35,8 +37,11 @@ def seccomp_filter():
 
 def bwrap_arguments(upper, work, filter_fd):
 	arguments = ["bwrap", "--unshare-user", "--unshare-all", "--disable-userns", "--die-with-parent", "--new-session", "--seccomp", str(filter_fd), "--clearenv"]
-	if mode == "network":
+	if mode != "on":
 		arguments.append("--share-net")
+	if mode.isdigit():
+		arguments = ["nsenter", "-t", mode, "-U", "-n", "--preserve-credentials"] + arguments
+	arguments += ["--uid", str(user), "--gid", str(group)]
 	for name, value in (("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"), ("HOME", "/tmp"), ("LANG", "C.UTF-8")):
 		arguments += ["--setenv", name, value]
 	arguments += ["--ro-bind", "/usr", "/usr"]

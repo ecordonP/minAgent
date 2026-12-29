@@ -19,7 +19,7 @@ export const UI_COLORS = {
 };
 
 // Tools with their own header label (i18n.mjs "tool.<name>"); others show "Tool <name>".
-const LABELED_TOOLS = new Set(["list_directory", "search_files", "find_files", "read_file", "edit_file", "write_file", "delete_file", "delete_directory", "run_terminal", "update_todos", "read_plan", "write_plan", "verify"]);
+const LABELED_TOOLS = new Set(["list_directory", "search_files", "find_files", "read_file", "edit_file", "write_file", "delete_file", "delete_directory", "run_terminal", "check_process", "update_todos", "read_plan", "write_plan", "verify"]);
 
 export function tokenCount(value) {
 	return new Intl.NumberFormat("en-US").format(Math.max(0, Math.round(value)));
@@ -141,6 +141,7 @@ export function createUi({ stdout, getUseColor }) {
 		const subject = name === "find_files" ? searchSubject()
 			: name === "search_files" ? `${searchSubject()}${typeof args.glob === "string" ? ` (${args.glob})` : ""}`
 			: typeof args.path === "string" ? args.path : name === "list_directory" ? "." : typeof args.command === "string" ? args.command
+				: name === "check_process" ? [args.id, args.stop ? "stop" : ""].filter((part) => typeof part === "string" && part).join(" · ")
 				: name === "read_plan" || name === "write_plan" ? `plans/${typeof args.name === "string" ? args.name : ""}` : "";
 		const label = mcpTool ? `MCP ${mcpTool.serverName}/${mcpTool.remoteToolName}` : LABELED_TOOLS.has(name) ? t(`tool.${name}`) : t("tool.generic", { name });
 		print("");

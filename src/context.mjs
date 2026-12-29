@@ -162,10 +162,10 @@ export function joinUserMessages(messages) {
 	return joined;
 }
 
-// The first limit characters of a tool result. For command output ("Exit code: ..."), the start and mostly the end,
+// The first limit characters of a tool result. For command output (run_terminal and check_process), the start and mostly the end,
 // where the errors are.
 function shortenedResult(content, limit) {
-	if (!content.startsWith("Exit code: ")) return content.slice(0, limit).toWellFormed();
+	if (!/^(?:Exit code: |Process p\d+ )/.test(content)) return content.slice(0, limit).toWellFormed();
 	const head = Math.floor(limit / 4);
 	return `${content.slice(0, head).toWellFormed()}\n[...]\n${content.slice(content.length - (limit - head)).toWellFormed()}`;
 }

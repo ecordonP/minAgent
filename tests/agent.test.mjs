@@ -1416,6 +1416,20 @@ test("model evaluation runs tasks in temporary workspaces with the agent's tools
 			}),
 		}),
 	]);
+	let port;
+	const server = await evaluateModel({
+		tasks: [task("background-server")],
+		complete: async (messages) => {
+			const last = messages.at(-1);
+			port ??= String(last.content).match(/127\.0\.0\.1:(\d+)/)?.[1];
+			const call = (id, name, args) => ({ message: { content: null, tool_calls: [toolCall(id, name, args)] } });
+			if (last.role !== "tool") return call("b1", "run_terminal", { command: "node server.mjs", background: true });
+			if (last.tool_call_id === "b1") return call("b2", "run_terminal", { command: `node -e "fetch('http://127.0.0.1:${port}/code').then((r) => r.text()).then(console.log)"` });
+			if (last.tool_call_id === "b2") return call("b3", "check_process", { id: "p1", stop: true });
+			return { message: { content: `The code is ${messages.find((message) => message.tool_call_id === "b2").content.split("\n")[1]}.` } };
+		},
+	});
+	assert.equal(server.passed, 1, JSON.stringify(server.results));
 	assert.equal(fixed.passed, true, fixed.error);
 	assert.ok(fixed.offered[0].includes("run_terminal"));
 	assert.equal(unfixed.passed, false);

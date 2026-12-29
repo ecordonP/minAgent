@@ -152,6 +152,7 @@ Type `/` to open command autocomplete. Use ↑/↓ to choose a command and Enter
 - `/model [id|number]` (or `/models`): without an argument, show the current model and the endpoint's model list (`/models`). With an id or list number, use that model for the rest of the MinAgent session; it is not written to `.env`.
 - `/skills`: show whether skills are enabled, the loaded skills with their directories, the searched directories, and skill loading warnings.
 - `/mcp`: show whether MCP is enabled, each configured server with its transport and status (connected, failed with the error, or skipped at the tool limit), its tools, which tools were allowed with "always", and remaining warnings.
+- `/processes [stop [id]]`: show or stop the [background processes](#background-processes).
 - `/worktree [apply|discard]`: review or decide on the changes made with [`--worktree`](#isolated-copy-worktree).
 - `/persistent [goal]`: work on a goal until it is met, or resume the last unfinished one. See [Persistent goals](#persistent-goals).
 - `/mode [plan|build|yolo|persistent]`: show or change the mode; `Tab` and `Shift+Tab` at the prompt go through them, and the prompt always starts with a badge for the current one: ` PLAN ` (orange), ` BUILD ` (green), ` YOLO ` (light red), or ` PERSISTENT ` (light blue). In `build` mode (the default) the model has every configured tool, skill, and MCP server. In `plan` mode it can only read, list, and search the workspace, keep its task list, and use `read_plan` and `write_plan`, which read and write Markdown plans in the workspace folder `plans/` (a plain file name such as `auth-refactor.md`; no subfolders). Editing, writing, deleting, `run_terminal`, skills, and MCP tools are removed from the request and blocked if called; AGENTS.md and the rest of the system prompt stay. Plan writes follow `EDIT_MODE` and are covered by `/undo`. `Tab` is ignored while a request runs. The model is told about a switch with your next message; `/mode edit` still works as an alias of `build`.
@@ -185,6 +186,14 @@ It needs bubblewrap 0.11 or later and python3 (`sudo apt install bubblewrap pyth
 - Changes inside `.git` are never copied, because Git would later run its hooks and configuration outside the sandbox: the model can run `git status` and `git diff`, but not commit. Links are not copied either. Folders with a Git repository inside are not deleted.
 - In YOLO mode, commands do not ask, whatever paths they name.
 - Not in the sandbox: the file tools (confined to the workspace on their own), MCP servers, and your own `!command`. Files that the model writes are still ordinary files: a script or `package.json` that you run yourself later runs without the sandbox.
+
+## Background processes
+
+For a server or a long build, the model runs a command with `background: true`. It gets the output of the first two seconds and an id, and then reads the new output, waits up to 60 seconds at a time, or stops the process with `check_process`. Starting one needs the same approval as any command; allowing a command always does not allow it in the background.
+
+- `/processes` lists the running ones, and `/processes stop [id]` stops one or all. The status line shows how many there are.
+- At most 8 run at once. They go on between messages, `Esc` does not stop them, and they end with `/new`, `/resume`, and when MinAgent closes.
+- In the sandbox, the other commands reach the servers on `127.0.0.1`, but your browser does not, except with `TERMINAL_SANDBOX=network`. A server sees edits to existing files; it may need a restart to see new ones. Its own file changes are copied to the workspace only if it ends by itself.
 
 ## Isolated copy (worktree)
 
@@ -251,8 +260,9 @@ Before `edit_file` or `write_file` changes an existing file, MinAgent checks tha
 After a successful `edit_file` or `write_file`, the terminal shows the result with the added/removed line counts. Press `Ctrl+O` to open the change view: it prints the line diffs of the latest turn that changed files, with removed lines in red and added lines in green (`+`/`-`, three lines of context, at most 400 lines per change), and then shows each new change as it happens. Press `Ctrl+O` again to close it. A key pressed while a response is streaming takes effect immediately, but its output waits until the response ends. The diff is for you only; the model receives the same short result. Binary or non-UTF-8 files show no diff.
 - `delete_file`: delete one regular file.
 - `delete_directory`: recursively delete a regular subdirectory after validating its contents.
+- `check_process`: read the new output of a background process, wait for it, or stop it; available with `run_terminal`.
 - `update_todos`: replace the task list shown to the user; see [Task list](#task-list).
-- `run_terminal`: available only when `TERMINAL_MODE` is `auto` or `ask`. It runs in the workspace directory and stops after 120 seconds, or after the `timeout_seconds` the model asks for (at most 600). Long output does not stop the command: the model gets the first 8 KiB and the last 40 KiB, without color codes or redrawn progress lines; `ask` requires approval for each command. Answer `a` (always) to allow that exact command text without asking again until MinAgent exits. MCP calls use the same prompt, where `a` allows every call to that MCP tool for the rest of the session.
+- `run_terminal`: available only when `TERMINAL_MODE` is `auto` or `ask`. It runs in the workspace directory and stops after 120 seconds, or after the `timeout_seconds` the model asks for (at most 600). Long output does not stop the command: the model gets the first 2 KiB and the last 14 KiB, without color codes or redrawn progress lines. With `background: true` the command keeps running, see [Background processes](#background-processes); `ask` requires approval for each command. Answer `a` (always) to allow that exact command text without asking again until MinAgent exits. MCP calls use the same prompt, where `a` allows every call to that MCP tool for the rest of the session.
 
 Reads check file identity and changes around opening and reading. `read_file` can read only a specifically named outside file; outside directories cannot be discovered through `list_directory`, and edit, write, and delete tools remain confined to the workspace. Within the workspace, file operations check for symbolic links, junctions, hard-linked files, special files, and paths outside the workspace. Individual reads and writes are limited to 10 MiB. The workspace root cannot be deleted. A successful edit or write is reread and compared with the requested content before the tool reports success. As with other path-based Node.js file operations, an untrusted process that concurrently swaps parent directories can still race a rename or deletion; use a workspace directory tree that other untrusted processes cannot modify.
 
@@ -316,6 +326,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/cli.mjs`: command-line options.
 - `src/worktree.mjs`: the Git copy behind `--worktree`.
 - `src/command-scope.mjs`: finds references outside the working directory in a command, for YOLO mode.
+- `src/background.mjs`: the processes behind `background: true` and `check_process`.
 - `src/sandbox.mjs` and `src/sandbox-runner.py`: the command sandbox; the second one runs inside Linux.
 - `src/persistent.mjs`: the loop behind `/persistent`.
 - `src/config.mjs`: `.env` loading and configuration validation.
@@ -339,7 +350,7 @@ Run `node --test` from the MinAgent directory. The tests use Node.js built-ins a
 
 ## Model evaluation
 
-`node scripts/evaluate.mjs --live` runs seven small tasks and seven harder ones against the endpoint and model in the MinAgent `.env`, each in its own temporary workspace that is deleted afterwards, with the same tools, plan-mode guard, and read evidence as the terminal agent (no skills or MCP). The tasks marked with * also offer `run_terminal` and run the model's commands without asking, except those that name a place outside the temporary workspace:
+`node scripts/evaluate.mjs --live` runs eight small tasks and seven harder ones against the endpoint and model in the MinAgent `.env`, each in its own temporary workspace that is deleted afterwards, with the same tools, plan-mode guard, and read evidence as the terminal agent (no skills or MCP). The tasks marked with * also offer `run_terminal` and run the model's commands without asking, except those that name a place outside the temporary workspace:
 
 | Task | Mode | Checks |
 | --- | --- | --- |
@@ -350,6 +361,7 @@ Run `node --test` from the MinAgent directory. The tests use Node.js built-ins a
 | `rename-across-files` | build | Renames a function and its callers in two files |
 | `fix-failing-test` * | build | Runs failing tests and fixes the cause without touching the tests |
 | `error-after-long-output` * | build | Finds an error at the end of about 200 KB of command output |
+| `background-server` * | build | Starts a server, requests a page from it, and stops it |
 | `root-cause` * | build | Hard: the test fails in one module and the cause is three modules away |
 | `api-migration` * | build | Hard: a new signature and unit, with aliased, re-exported, and indirect callers |
 | `repeated-blocks` | build | Hard: two exact edits among 150 nearly identical functions |

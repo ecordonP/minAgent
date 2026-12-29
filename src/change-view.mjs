@@ -84,7 +84,7 @@ export function createChangeView({ stdout, ui, isRequestInFlight, promptTerminal
 			for (const item of items) uiPrint(`     ${uiText(item, colors[item.slice(0, 3)] ?? "muted")}`);
 			return;
 		}
-		if (name === "run_terminal") {
+		if (name === "run_terminal" || name === "check_process") {
 			const shown = safeTerminalText(text).slice(0, 3000);
 			uiPrint(`  ${uiText("└─", "cyan")} ${uiText(t("tool.commandOutput"), "muted")}`);
 			for (const line of shown.split(/\r?\n/)) uiPrint(`     ${uiText(line, "pale")}`);

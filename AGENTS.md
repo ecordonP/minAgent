@@ -18,6 +18,7 @@ MinAgent/
 │   ├── cli.mjs             # Command-line options (-p, --json, --stdin, --plan, --yolo, --persistent, --worktree)
 │   ├── worktree.mjs        # createWorktree(): isolated Git copy, its changes, apply, discard
 │   ├── command-scope.mjs   # outsideReference(): what a command names outside the working directory (YOLO)
+│   ├── background.mjs      # createBackgroundProcesses(): background: true, check_process, /processes
 │   ├── sandbox.mjs         # createSandbox(): run commands with bubblewrap, on Windows through WSL (TERMINAL_SANDBOX)
 │   ├── sandbox-runner.py   # Runs inside Linux: overlay, seccomp filter, copy of the changes back to the workspace
 │   ├── persistent.mjs      # runPersistentGoal(): continue a goal until completed, blocked, or stopped
@@ -63,6 +64,7 @@ MinAgent/
     ├── agent.test.mjs
     ├── core.test.mjs
     ├── worktree.test.mjs   # Real Git repositories in temporary folders
+    ├── background.test.mjs # Real background processes
     ├── sandbox.test.mjs    # Real sandbox; skipped where WSL or bubblewrap is missing
     ├── headless.test.mjs   # Runs a copy of the whole app with -p against a local fake endpoint
     └── mcp.test.mjs
@@ -104,6 +106,7 @@ MinAgent/
 - YOLO: `agentMode` `yolo` offers the build tools (`modelMode()` hides it from the model) and approves only what stays in the working directory: file changes (`isYolo` in `createApprovals()`) and commands without an `outsideReference()` (`command-scope.mjs`, a text check, not a sandbox). Outside reads, MCP, and skills keep their own approval.
 - `--worktree`: `rootDirectory` is the copy and `projectDirectory` the real folder (sessions and history use the latter). `snapshot()` records files through a temporary index as an unreferenced commit; changes are the diff between two snapshots. `finishWorktree()` runs after the MCP servers close, because an open folder cannot be removed on Windows.
 - Sandbox: `runShellCommand({ sandbox })` spawns `sandbox.spawnArguments(command)` instead of the shell; `run_terminal` and the verification pass it, `!command` does not. `sandbox-runner.py` never mounts the workspace writable: Windows drives reach `.git` as `.GIT` or `GIT~1`, so changes go to an overlay and `copy_changes()` copies them back without `.git` or links. Any new path from sandbox to host must keep that rule.
+- Background processes: `run_terminal` with `background: true` calls `startBackground` after the approval; `stopAll()` runs on `/new`, `/resume`, and exit, before the worktree is removed. The first one in the sandbox calls `shareNetwork()`: a holder process owns an empty network that later commands join, so they reach each other's servers.
 - Persistent mode: build tools and approvals, but `main()` sends each message to `pursueGoal()`; after a `blocked` result (`goalBlocked`) the next message is a reply added to `unfinishedGoal`.
 - Persistent goals: `runUserTurn(goal, { persistent: true })` loops `requestAssistantTurn()` through `runPersistentGoal()`, one `conversation.startTurn()` per answer (so earlier results can be pruned) inside one checkpoint group. The goal is repeated in every note because compaction may drop the first message.
 - Slash commands live in one registry, `slashCommands`: `{ name, aliases?, description, run(argument, input) }`. `run` may return `{ exit: true }` or `{ newConversation: true }`. Autocomplete, the `/` menu, and dispatch in `main()` all read it; add a command only there. `/name` with an unknown name prints a warning; `/path/like/this` is sent to the model.
@@ -151,6 +154,7 @@ MinAgent/
 | `/model [id\|number]`, `/models` | Show the current model and the endpoint's `/models` list, or switch model for this process |
 | `/skills` | Loaded skills, searched directories, and skill warnings (or how to enable skills) |
 | `/mcp` | MCP servers with transport, status and error, their tools, "always" approvals, and warnings |
+| `/processes [stop [id]]` | List or stop the background processes |
 | `/worktree [apply\|discard]` | With `--worktree`: show, apply, or discard the changes |
 | `/persistent [goal]` | Work on a goal until it is met, or resume the last unfinished one |
 | `/mode [plan\|build\|yolo\|persistent]` | Persistent takes every message as a goal. YOLO is build without questions inside the working directory. Build offers every configured tool; plan only reads the workspace and reads/writes `plans/*.md`. `Tab` goes through them |
@@ -193,7 +197,8 @@ Sessions are saved to `.minagent/sessions/<workspace hash>/<id>.json` in the ins
 | `read_plan` | Plan mode only: read `plans/<name>.md`, or list the plans without `name` | As `read_file` |
 | `write_plan` | Plan mode only: create or replace `plans/<name>.md` (`.md` added; no folders) | As `write_file`, including `EDIT_MODE=ask` and `/undo` |
 | `update_todos` | Replace the task list shown to the user and added to the system prompt | 20 items, 200 characters each |
-| `run_terminal` | Run a shell command in the workspace | 120 s by default, `timeout_seconds` up to 600; keeps the first 8 KiB and last 40 KiB of output (`runShellCommand()`), cleaned by `commandOutputText()`. Only when `TERMINAL_MODE` is `auto` or `ask`; `ask` requires approval |
+| `check_process` | New output, status, or stop of a process started with `background: true` | Offered with `run_terminal`; 8 running processes, waits up to 60 s |
+| `run_terminal` | Run a shell command in the workspace | 120 s by default, `timeout_seconds` up to 600; keeps the first 2 KiB and last 14 KiB of output (`createOutputBuffer()`), cleaned by `commandOutputText()`. Only when `TERMINAL_MODE` is `auto` or `ask`; `ask` requires approval |
 
 `search_files` options: `pattern` (plain case-insensitive text by default), `regex`, `case_sensitive`, `path` (directory or file), `glob` (without `/` it filters file names, e.g. `*.mjs`; with `/` it matches workspace-relative paths, e.g. `src/**/*.test.mjs`), and `limit`. Regular expressions run in a worker thread with a 3-second per-file timeout (`createWorkspaceAccess(..., { regexTimeoutMs })`).
 

@@ -58,7 +58,7 @@ function describeSandbox({ mode, programs }) {
 		"Commands run with bash in a Linux sandbox that contains only the workspace and the system programs. Use Linux syntax and relative paths; Windows programs do not work.",
 		`Of the usual developer programs, it has ${programs.join(", ") || "none"}; if another one is needed, tell the user, because nothing can be installed in the system.`,
 		mode === "network" ? "" : "There is no network.",
-		"File changes are kept when the command ends, except links and anything inside .git, so do not commit. Background processes end with the command.",
+		"File changes are kept when the command ends, except links and anything inside .git, so do not commit. Only commands with background: true keep running; the others reach their servers on 127.0.0.1.",
 	].filter(Boolean).join(" ");
 }
 
