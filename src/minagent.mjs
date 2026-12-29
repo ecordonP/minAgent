@@ -88,8 +88,8 @@ let agentMode = "build";
 let modeSeenByModel = agentMode;
 // Plans saved with write_plan since the model was last told about them; named in the note when build mode returns.
 const plansWrittenInPlanMode = new Set();
-// True while a !command typed by the user runs, so Esc can stop it.
-let userCommandRunning = false;
+// True while an approval question waits for an answer; Esc is ignored then, because n rejects the call.
+let approvalPending = false;
 let readTracker;
 let skillDirectories = [];
 let mcpConfigPath;
@@ -119,6 +119,17 @@ let skillPromptContext = "";
 let skillWarnings = [];
 let mcpConnections = { servers: [], toolDefinitions: [], toolLookup: new Map(), serverGuidance: [], warnings: [], close: async () => {} };
 let interactiveTerminal;
+// The terminal as approvals see it: asking marks the question as pending.
+const approvalTerminal = {
+	async question(text) {
+		approvalPending = true;
+		try {
+			return await interactiveTerminal.question(text);
+		} finally {
+			approvalPending = false;
+		}
+	},
+};
 let activeModelOperationController;
 let activeModelRequestInFlight = false;
 let sessionStore;
@@ -197,7 +208,7 @@ async function initializeConfiguration() {
 	currentSession = sessionStore.create();
 	checkpoints = createCheckpointStore({ workspaceAccess });
 	readTracker = createReadTracker({ workspaceAccess });
-	approvals = createApprovals({ ui, workspaceAccess, getTerminal: () => interactiveTerminal, editMode: config.editMode, skillsMode, mcpMode });
+	approvals = createApprovals({ ui, workspaceAccess, getTerminal: () => (interactiveTerminal ? approvalTerminal : null), editMode: config.editMode, skillsMode, mcpMode });
 	toolRunner = createToolRunner({
 		workspaceAccess,
 		checkpoints,
@@ -207,6 +218,7 @@ async function initializeConfiguration() {
 		getInputModalities: () => inputModalities,
 		getSkills: () => availableSkills,
 		getMcpConnections: () => mcpConnections,
+		getSignal: () => activeModelOperationController?.signal,
 		todoList,
 	});
 	if (terminalMode !== "off") {
@@ -285,7 +297,8 @@ async function prepareUserMessage(input, selectedFileReferences = []) {
 }
 function runTerminalCommand(args) {
 	return executeTerminalCommand(args, {
-		terminalMode, terminalCommandShell, rootDirectory, interactiveTerminal, print, uiPrint, uiText, approvedCommands: approvals.terminalCommands,
+		terminalMode, terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
+		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal,
 	});
 }
 
@@ -1189,13 +1202,7 @@ async function requestStreamedCompletionOnce(signal, { toolChoice } = {}) {
 // with the next message, so the user can ask about it.
 async function runUserShellCommand(command) {
 	printToolStart("run_terminal", { command });
-	userCommandRunning = true;
-	let result;
-	try {
-		result = await runInterruptibleModelOperation((signal) => runUserCommand(command, { shell: terminalCommandShell, cwd: rootDirectory, signal }));
-	} finally {
-		userCommandRunning = false;
-	}
+	const result = await runInterruptibleModelOperation((signal) => runUserCommand(command, { shell: terminalCommandShell, cwd: rootDirectory, signal }));
 	if (!result) return;
 	if (result.truncated) uiPrint(`${uiText("│", "magenta")} ${uiText(t("userCommand.truncated"), "muted")}`);
 	if (result.output) for (const line of result.output.split(/\r?\n/)) uiPrint(`${uiText("│", "magenta")} ${uiText(line, "pale")}`);
@@ -1217,7 +1224,10 @@ async function verifyTurnChanges(signal) {
 	if (!verifyCommand || !turnChangedFiles || agentMode === "plan") return null;
 	printToolStart("verify", { command: verifyCommand });
 	const result = await runVerification(verifyCommand, { shell: terminalCommandShell, cwd: rootDirectory, signal });
-	if (result.aborted || signal?.aborted) return null;
+	if (result.aborted || signal?.aborted) {
+		uiPrint(uiText(t("turn.stopped"), "warning"));
+		return null;
+	}
 	const seconds = `${(result.durationMs / 1000).toFixed(1)} s`;
 	if (result.ok) {
 		verificationFailure = null;
@@ -1381,7 +1391,7 @@ async function main() {
 				key.name = "unbound";
 				key.ctrl = false;
 				key.meta = false;
-				if ((activeModelRequestInFlight || userCommandRunning) && !activeModelOperationController.signal.aborted) {
+				if (!approvalPending && !activeModelOperationController.signal.aborted) {
 					activeModelOperationController.abort();
 				}
 				return;

@@ -217,7 +217,7 @@ export function planFilePath(name) {
 
 // Runs one tool call: plan-mode guard, EDIT_MODE=ask approval, /undo checkpoints, terminal diff, and dispatch to the
 // workspace, run_terminal, skills, or MCP. Getters cover state that changes after startup.
-export function createToolRunner({ workspaceAccess, checkpoints, approvals, runTerminalCommand, getAgentMode, getInputModalities, getSkills, getMcpConnections, todoList }) {
+export function createToolRunner({ workspaceAccess, checkpoints, approvals, runTerminalCommand, getAgentMode, getInputModalities, getSkills, getMcpConnections, getSignal = () => undefined, todoList }) {
 	async function executeTool(name, args) {
 		if (getAgentMode() === "plan" && !PLAN_MODE_TOOLS.has(name)) {
 			throw new Error(`Plan mode only reads the workspace and writes plans, so ${name} was not run. Put the change in your plan instead; the user switches to build mode with Tab.`);
@@ -310,7 +310,7 @@ export function createToolRunner({ workspaceAccess, checkpoints, approvals, runT
 				if (mcpTool) {
 					const denial = await approvals.approveMcpCall(name, `${mcpTool.serverName}/${mcpTool.remoteToolName}`, args);
 					if (denial) return denial;
-					return executeMcpTool(name, args, mcpConnections.toolLookup, inputModalities.includes("image"));
+					return executeMcpTool(name, args, mcpConnections.toolLookup, inputModalities.includes("image"), getSignal());
 				}
 				throw new Error(`Tool is not available: ${name}`);
 		}

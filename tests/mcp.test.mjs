@@ -247,3 +247,63 @@ test("MCP stdio connects directly and via Windows .cmd wrapper without DEP0190",
 		assert.match(cmdResult.toolText, /hello & world/);
 	}
 });
+
+test("MCP calls stop when the signal aborts and tell the server", { timeout: 10_000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "minagent-mcp-test-"));
+	const cancelled = [];
+	let onCancelled;
+	const httpCancelled = new Promise((resolve) => { onCancelled = resolve; });
+	const reply = (call) => (call.method === "initialize"
+		? { protocolVersion: "2025-11-25", capabilities: {}, serverInfo: { name: "test", version: "1" } }
+		: { tools: [{ name: "slow", inputSchema: { type: "object", properties: {} } }, { name: "status", inputSchema: { type: "object", properties: {} } }] });
+	const server = createServer(async (request, response) => {
+		let body = "";
+		for await (const chunk of request) body += chunk;
+		const call = body ? JSON.parse(body) : {};
+		if (call.method === "notifications/cancelled") {
+			cancelled.push(call.params.requestId);
+			onCancelled();
+		}
+		if (call.id === undefined) {
+			response.writeHead(202);
+			response.end();
+			return;
+		}
+		if (call.method === "tools/call") return; // Never answers.
+		response.writeHead(200, { "Content-Type": "application/json" });
+		response.end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result: reply(call) }));
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	// The stdio server never answers "slow"; "status" returns the cancelled request ids.
+	const script = join(root, "server.mjs");
+	await writeFile(script, `import { createInterface } from "node:readline";
+const cancelled = [];
+const reply = ${reply};
+createInterface({ input: process.stdin }).on("line", (line) => {
+	const call = JSON.parse(line);
+	if (call.method === "notifications/cancelled") cancelled.push(call.params.requestId);
+	if (call.id === undefined || call.params?.name === "slow") return;
+	const result = call.method === "tools/call" ? { content: [{ type: "text", text: "cancelled " + cancelled.length }] } : reply(call);
+	console.log(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }));
+});
+`);
+	const configPath = join(root, "mcp.json");
+	await writeFile(configPath, JSON.stringify({ mcpServers: { http: { url: `http://127.0.0.1:${server.address().port}/mcp` }, stdio: { command: process.execPath, args: [script] } } }));
+	const connections = await connectMcpServers({ configPath, defaultCwd: root });
+	t.after(async () => {
+		await connections.close();
+		server.closeAllConnections();
+		await new Promise((resolve) => server.close(resolve));
+		await rm(root, { recursive: true, force: true });
+	});
+	assert.deepEqual(connections.warnings, []);
+	const nameOf = (serverName, tool) => [...connections.toolLookup].find(([, entry]) => entry.serverName === serverName && entry.remoteToolName === tool)[0];
+	for (const serverName of ["http", "stdio"]) {
+		await assert.rejects(executeMcpTool(nameOf(serverName, "slow"), {}, connections.toolLookup, false, AbortSignal.timeout(100)), /stopped by the user/);
+	}
+	await httpCancelled;
+	assert.equal(cancelled.length, 1);
+	const status = await executeMcpTool(nameOf("stdio", "status"), {}, connections.toolLookup, false);
+	assert.match(status.toolText, /cancelled 1/);
+});

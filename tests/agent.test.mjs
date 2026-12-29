@@ -433,6 +433,32 @@ test("tool argument repair fixes common small-model JSON mistakes", () => {
 	assert.deepEqual(repairToolArguments(""), {});
 	assert.equal(repairToolArguments("not json"), null);
 	assert.equal(repairToolArguments("[1, 2]"), null);
+	assert.deepEqual(repairToolArguments('{"content": "a } b"'), { content: "a } b" }, "a brace inside a string does not end the object");
+});
+
+test("tool arguments cut off inside a string are not completed", async (t) => {
+	for (const cut of ['{"path": "a.js", "content": "function a() {}\\nfunction b() {', '{"path": "a.js", "content": "line 1\\nli', '{"path": "a.js", "edits": [{"old_text": "a", "new_text": "b"}, {"old_text": "c']) {
+		assert.equal(repairToolArguments(cut), null, cut);
+	}
+	const root = await temporaryWorkspace(t);
+	const access = createWorkspaceAccess(root, "workspace");
+	const messages = [{ role: "user", content: "write it" }];
+	const replies = [
+		{ role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "write_file", arguments: '{"path": "a.js", "content": "function a() {}\\nfunc' } }] },
+		{ role: "assistant", content: "done" },
+	];
+	await runAgentTurn({
+		messages,
+		requestCompletion: async () => {
+			const message = replies.shift();
+			const body = sseBody([{ choices: [{ delta: message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }] }]);
+			const client = createOpenAiClient({ endpoint: "http://localhost/v1/chat/completions", model: "m", tools: [], fetchImplementation: async () => new Response(body, { headers: { "Content-Type": "text/event-stream" } }) });
+			return client.complete(messages);
+		},
+		executeTool: (_name, args) => access.writeFile(args),
+	});
+	assert.match(messages.find((message) => message.role === "tool").content, /invalid JSON.*the call was not run/s);
+	await assert.rejects(readFile(join(root, "a.js")), { code: "ENOENT" });
 });
 
 test("edit matching tolerates line endings and whitespace but not ambiguity", () => {

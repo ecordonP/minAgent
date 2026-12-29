@@ -7,6 +7,7 @@ import { terminateProcessTree } from "./processes.mjs";
 const MCP_PROTOCOL_VERSION = "2025-11-25";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2024-11-05", "2025-03-26", "2025-06-18", MCP_PROTOCOL_VERSION]);
 const REQUEST_TIMEOUT_MS = 120_000;
+const STOPPED_CALL_TEXT = "The MCP call was stopped by the user; the server may already have acted on it.";
 const MAX_MCP_TEXT_RESULT_CHARS = 48_000;
 const MAX_MCP_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_MCP_IMAGE_COUNT = 4;
@@ -202,10 +203,10 @@ export function formatMcpContext(serverGuidance) {
 	return context;
 }
 
-export async function executeMcpTool(functionName, args, toolLookup, imageEnabled) {
+export async function executeMcpTool(functionName, args, toolLookup, imageEnabled, signal) {
 	const entry = toolLookup.get(functionName);
 	if (!entry) throw new Error(`MCP tool is not available: ${functionName}`);
-	const result = await entry.client.callTool(entry.remoteToolName, args);
+	const result = await entry.client.callTool(entry.remoteToolName, args, { signal });
 	const textParts = [];
 	const images = [];
 	for (const item of Array.isArray(result?.content) ? result.content : []) {
@@ -416,15 +417,25 @@ class McpStdioClient {
 		else pending.resolve(message.result);
 	}
 
-	request(method, params, timeoutMs = REQUEST_TIMEOUT_MS) {
+	request(method, params, signal) {
 		if (this.failure) return Promise.reject(this.failure);
+		if (signal?.aborted) return Promise.reject(new Error(STOPPED_CALL_TEXT));
 		if (!this.child || !this.child.stdin.writable) return Promise.reject(new Error("MCP server is not available."));
 		const id = this.nextId++;
 		return new Promise((resolveResult, reject) => {
+			const onAbort = () => {
+				const pending = this.pending.get(String(id));
+				if (!pending) return;
+				this.pending.delete(String(id));
+				clearTimeout(pending.timer);
+				reject(new Error(STOPPED_CALL_TEXT));
+				this.notify("notifications/cancelled", { requestId: id, reason: "Stopped by the user" });
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
 			const timer = setTimeout(() => {
 				this.pending.delete(String(id));
 				reject(new Error(`MCP request timed out: ${method}`));
-			}, timeoutMs);
+			}, REQUEST_TIMEOUT_MS);
 			this.pending.set(String(id), { resolve: resolveResult, reject, timer });
 			this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`, (error) => {
 				if (!error) return;
@@ -459,8 +470,8 @@ class McpStdioClient {
 		throw new Error("MCP tools/list exceeded the 100-page limit.");
 	}
 
-	callTool(name, argumentsValue) {
-		return this.request("tools/call", { name, arguments: argumentsValue });
+	callTool(name, argumentsValue, { signal } = {}) {
+		return this.request("tools/call", { name, arguments: argumentsValue }, signal);
 	}
 
 	fail(error) {
@@ -534,16 +545,23 @@ class McpHttpClient {
 		this.protocolVersion = version;
 	}
 
-	async request(method, params) {
+	async request(method, params, signal) {
 		const id = this.nextId++;
-		return this.post({ jsonrpc: "2.0", id, method, params }, id);
+		try {
+			return await this.post({ jsonrpc: "2.0", id, method, params }, id, signal);
+		} catch (error) {
+			if (!signal?.aborted) throw error;
+			// Closing the connection does not cancel the call on the server; MCP asks for this notification.
+			this.notify("notifications/cancelled", { requestId: id, reason: "Stopped by the user" }).catch(() => {});
+			throw new Error(STOPPED_CALL_TEXT);
+		}
 	}
 
 	async notify(method, params) {
 		await this.post({ jsonrpc: "2.0", method, ...(params ? { params } : {}) });
 	}
 
-	async post(message, id) {
+	async post(message, id, signal) {
 		const headers = new Headers({
 			Accept: "application/json, text/event-stream",
 			"Content-Type": "application/json",
@@ -556,7 +574,7 @@ class McpHttpClient {
 			headers,
 			body: JSON.stringify(message),
 			redirect: "error",
-			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+			signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		});
 		const sessionId = response.headers.get("mcp-session-id");
 		if (sessionId) this.sessionId = sessionId;
@@ -605,8 +623,8 @@ class McpHttpClient {
 		throw new Error("MCP tools/list exceeded the 100-page limit.");
 	}
 
-	callTool(name, argumentsValue) {
-		return this.request("tools/call", { name, arguments: argumentsValue });
+	callTool(name, argumentsValue, { signal } = {}) {
+		return this.request("tools/call", { name, arguments: argumentsValue }, signal);
 	}
 
 	async close() {

@@ -53,7 +53,8 @@ export function modelsEndpoint(endpoint) {
 
 // Best-effort repair of tool arguments from small models: code fences, text around the object, single quotes,
 // unquoted keys, Python literals, raw newlines inside strings, trailing commas, and unclosed brackets.
-// Returns a plain object, or null when the text cannot be turned into one.
+// Returns a plain object, or null when the text cannot be turned into one. An unclosed string also returns null: the
+// call was cut off, and closing it would run write_file or run_terminal with truncated text.
 export function repairToolArguments(text) {
 	const parseObject = (candidate) => {
 		try {
@@ -70,8 +71,7 @@ export function repairToolArguments(text) {
 	if (direct) return direct;
 	const start = source.indexOf("{");
 	if (start < 0) return null;
-	const end = source.lastIndexOf("}");
-	source = end > start ? source.slice(start, end + 1) : source.slice(start);
+	source = source.slice(start);
 	const literals = { True: "true", False: "false", None: "null" };
 	const escapes = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 	const closers = [];
@@ -104,6 +104,8 @@ export function repairToolArguments(text) {
 			output = output.replace(/,\s*$/, "");
 			closers.pop();
 			output += character;
+			// The object is complete; whatever follows is text around it.
+			if (closers.length === 0) break;
 		} else if (/[A-Za-z_$]/.test(character)) {
 			const word = source.slice(index).match(/^[A-Za-z_$][\w$]*/)[0];
 			index += word.length - 1;
@@ -113,7 +115,7 @@ export function repairToolArguments(text) {
 			output += character;
 		}
 	}
-	if (quote) output += '"';
+	if (quote) return null;
 	output = output.replace(/,\s*$/, "");
 	while (closers.length > 0) output += closers.pop();
 	return parseObject(output);

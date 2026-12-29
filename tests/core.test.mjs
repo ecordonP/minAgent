@@ -12,7 +12,7 @@ import { createOpenAiClient, modelsEndpoint, readStreamingResponse } from "../sr
 import { createCheckpointStore } from "../src/checkpoints.mjs";
 import { chunkSummaryTranscript } from "../src/context.mjs";
 import { approvalPreview } from "../src/secrets.mjs";
-import { runTerminalCommand } from "../src/terminal-command.mjs";
+import { runShellCommand, runTerminalCommand } from "../src/terminal-command.mjs";
 import { createTerminalRendering } from "../src/markdown-terminal.mjs";
 import { prepareUserMessage } from "../src/attachments.mjs";
 import { AUTOCOMPLETE_PANEL_ROWS, buildAutocompleteState, formatAutocompletePanel, handleAutocompleteKeypress, handleControlJInput, handlePastedInput } from "../src/editor.mjs";
@@ -712,6 +712,30 @@ test("terminal Ask mode remembers commands allowed for the session", async (t) =
 	options.interactiveTerminal = { question: async () => { questions += 1; return "n"; } };
 	assert.match(await runTerminalCommand({ command: "echo different" }, options), /Permission denied/);
 	assert.equal(questions, 2);
+});
+
+test("a running terminal command stops when the signal aborts", { timeout: 15_000 }, async (t) => {
+	const root = await temporaryWorkspace(t);
+	const startedAt = performance.now();
+	const result = await runTerminalCommand({ command: 'node -e "setTimeout(() => {}, 30000)"' }, {
+		terminalMode: "auto",
+		terminalCommandShell: process.platform === "win32" ? "cmd.exe" : "/bin/sh",
+		rootDirectory: root,
+		print() {}, uiPrint() {}, uiText: (value) => value,
+		signal: AbortSignal.timeout(500),
+	});
+	assert.match(result, /Command stopped by the user/);
+	assert.ok(performance.now() - startedAt < 10_000);
+});
+
+test("the command time limit holds when a background process keeps the output open", { timeout: 20_000 }, async () => {
+	const background = "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12000)'], { detached: true, stdio: 'inherit' }).unref(); console.log('started')";
+	const startedAt = performance.now();
+	const result = await runShellCommand(`node -e "${background}"`, { shell: process.platform === "win32" ? "cmd.exe" : "/bin/sh", timeoutMs: 1500 });
+	assert.ok(performance.now() - startedAt < 8000, "returns without waiting for the background process");
+	assert.equal(result.timedOut, true);
+	assert.equal(result.outputLeftOpen, true);
+	assert.match(result.output, /started/);
 });
 
 test("interface texts: both languages define the same keys and placeholders", () => {

@@ -98,7 +98,10 @@ export async function runAgentTurn({
 	for (let round = 0; round < maxToolRounds; round += 1) {
 		if (signal?.aborted) return "";
 		await beforeRound(signal, { round });
-		if (signal?.aborted) return "";
+		if (signal?.aborted) {
+			warn(t("turn.stopped"));
+			return "";
+		}
 		let completion;
 		try {
 			completion = await requestCompletion(signal);
