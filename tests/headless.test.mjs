@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCommandLine } from "../src/cli.mjs";
+import { outsideReference } from "../src/command-scope.mjs";
 import { goalClaim, runPersistentGoal } from "../src/persistent.mjs";
 
 const sourceDirectory = fileURLToPath(new URL("../src", import.meta.url));
@@ -110,18 +111,31 @@ test("-p reports failures with exit code 1, also as JSON", async (t) => {
 	assert.match(JSON.parse(noModel.stdout).error, /OPENAI_MODEL/);
 });
 
-test("--yolo runs commands and outside reads without asking, but not with TERMINAL_MODE=off", async (t) => {
+test("commands that refer to a place outside the directory are recognized", () => {
+	const windowsRoot = "C:\\Work\\My App";
+	const inside = ["npm test", "git diff main..HEAD", "git log HEAD~1", "dir /s /b", "msbuild /p:Configuration=Release", "type src\\a.txt > out.txt 2>nul", "curl https://example.com/a", 'type "C:\\Work\\My App\\a.txt"', "cd c:/work/my app && dir", "findstr foo$ a.txt", "node -e \"console.log(1)\""];
+	for (const command of inside) assert.equal(outsideReference(command, windowsRoot, "win32"), null, command);
+	const outside = ["del C:\\Users\\x", 'type "C:\\Work\\My App2\\a.txt"', "type C:\\Work\\My App\\..\\b.txt", "cd..", "cd ..\\other", "cd\\", "dir \\", "type \\\\server\\share\\a", "D:", "rd /s /q D:", "copy a.txt D:b.txt", "del C^:\\x", 'del C":"\\x', "del %USERPROFILE%\\x", "echo !HOME!", "powershell -c rm $env:TEMP", "powershell ls ~", "ls /c/Users", "start file:///x", "echo x >C:\\x"];
+	for (const command of outside) assert.notEqual(outsideReference(command, windowsRoot, "win32"), null, command);
+	for (const command of ["npm test > /dev/null 2>&1", "ls -la src/a", "cat /work/app/a.txt", "awk '{print $1}' a"]) assert.equal(outsideReference(command, "/work/app", "linux"), null, command);
+	for (const command of ["cat /etc/passwd", "cat /work/app2/a", "cat ../a", "rm -rf ~", "rm -rf $HOME", "echo ${HOME}", "cat '/etc'/passwd", "cat \\/etc/passwd", "ls /", "x=/etc"]) assert.notEqual(outsideReference(command, "/work/app", "linux"), null, command);
+	assert.equal(outsideReference("type a & del C:\\Users\\x", windowsRoot, "win32"), "C:\\Users\\x");
+});
+
+test("--yolo covers only the working directory, and not TERMINAL_MODE=off", async (t) => {
 	const outside = join(await mkdtemp(join(tmpdir(), "minagent-outside-test-")), "outside.txt");
 	t.after(() => rm(join(outside, ".."), { recursive: true, force: true }));
 	await writeFile(outside, "outside text");
-	const replies = [{ tool: "run_terminal", args: { command: "echo ran> ran.txt" } }, { tool: "read_file", args: { path: outside } }, { tool: "write_file", args: { path: "b.txt", content: "b" } }, { text: "Done." }];
+	const replies = [{ tool: "run_terminal", args: { command: "echo ran> ran.txt" } }, { tool: "read_file", args: { path: outside } }, { tool: "write_file", args: { path: "b.txt", content: "b" } }, { tool: "run_terminal", args: { command: `echo x> "${outside}"` } }, { text: "Done." }];
 	const [yolo, off] = await Promise.all([
-		runMinAgent(t, ["-p", "go", "--yolo"], { replies, env: { EDIT_MODE: "ask" } }),
+		runMinAgent(t, ["-p", "go", "--yolo"], { replies, env: { EDIT_MODE: "ask", TERMINAL_MODE: "auto" } }),
 		runMinAgent(t, ["-p", "go", "--yolo"], { replies, env: { TERMINAL_MODE: "off" } }),
 	]);
 	assert.equal(yolo.exitCode, 0, yolo.stderr);
 	assert.match(await readFile(join(yolo.workspace, "ran.txt"), "utf8"), /ran/);
-	assert.equal(yolo.requests[2].messages.at(-1).content, "outside text");
+	assert.match(yolo.requests[2].messages.at(-1).content, /Cannot request outside file approval/);
+	assert.match(yolo.requests[4].messages.at(-1).content, /Cannot request permission outside the interactive terminal/);
+	assert.equal(await readFile(outside, "utf8"), "outside text");
 	assert.equal(await readFile(join(yolo.workspace, "b.txt"), "utf8"), "b");
 	assert.ok(!off.requests[0].tools.some((tool) => tool.function.name === "run_terminal"));
 	await assert.rejects(readFile(join(off.workspace, "ran.txt")), { code: "ENOENT" });

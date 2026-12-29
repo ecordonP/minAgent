@@ -89,7 +89,7 @@ It can also be started directly:
 node "C:\path\to\MinAgent\src\minagent.mjs"
 ```
 
-The workspace is the directory where the command is launched. `list_directory`, file changes, and files selected through `@` are confined to it. `read_file` and an image path explicitly written in the prompt can read one specifically named file outside it, but cannot list outside directories. MinAgent asks before each `read_file` outside the workspace, in every mode but [YOLO](#yolo-mode); `a` allows that file until exit. Terminal commands and configured MCP servers run with the user's account permissions.
+The workspace is the directory where the command is launched. `list_directory`, file changes, and files selected through `@` are confined to it. `read_file` and an image path explicitly written in the prompt can read one specifically named file outside it, but cannot list outside directories. MinAgent asks before each `read_file` outside the workspace, in every mode; `a` allows that file until exit. Terminal commands and configured MCP servers run with the user's account permissions.
 
 File paths are relative to that directory. To read a file outside it, pass its explicit absolute path or a relative path such as `../notes.txt` to `read_file`; outside directories cannot be listed and other file tools cannot change them. If MinAgent is started in `Test`, use `README.md` for `Test/README.md`. A redundant `Test/README.md` also resolves to the root file when there is no real `Test` subdirectory; if one exists, its paths take precedence. Use `./Test/file.txt` to explicitly target or create a same-named subdirectory. Without such a subdirectory, `Test` alone refers to the workspace root and cannot be read as a file or deleted.
 
@@ -106,7 +106,7 @@ minagent -p "Make every test in tests/ pass" --persistent --yolo
 
 The answer goes to stdout and the progress to stderr. `--json` prints one object instead: `ok`, `answer`, `error`, `model`, `sessionId`, `promptTokens`, `completionTokens`, and `durationMs`. `--stdin` adds the piped text to the request; `@` names and image paths in it are not attached. The exit code is 0 for an answer, 1 for a failure (including a failed `VERIFY_COMMAND`), 2 for wrong arguments, and 130 after `Ctrl+C`.
 
-Nobody can answer approval questions, so whatever would ask is refused and the model is told: with `TERMINAL_MODE=ask` no command runs, and with `EDIT_MODE=ask` no file changes. `--yolo` allows everything instead. `--persistent` treats the request as a [goal](#persistent-goals) and exits with 1 unless it is completed. The conversation is saved, so `/resume` can continue it later.
+Nobody can answer approval questions, so whatever would ask is refused and the model is told: with `TERMINAL_MODE=ask` no command runs, and with `EDIT_MODE=ask` no file changes. `--yolo` allows both inside the working directory. `--persistent` treats the request as a [goal](#persistent-goals) and exits with 1 unless it is completed. The conversation is saved, so `/resume` can continue it later.
 
 ## Conversation and streaming
 
@@ -166,9 +166,12 @@ Compaction also runs automatically once the context passes 85% of the window. It
 
 ## YOLO mode
 
-`/mode yolo` (or starting with `--yolo`) is build mode without questions: commands, file changes, MCP calls, skills, and `read_file` outside the workspace run at once. The prompt shows a red ` YOLO ` badge. `Tab` leaves it but never enters it, and it is not saved between runs.
+`/mode yolo` (or starting with `--yolo`) is build mode without questions inside the working directory. The prompt shows a red ` YOLO ` badge. `Tab` leaves it but never enters it, and it is not saved between runs.
 
-There is no list of forbidden commands: such a list is easy to get around, so it would only look safe. Commands run with your account's permissions and can change or delete anything you can; `/undo` does not cover them. Use it in a project under version control, preferably in a container or virtual machine. `TERMINAL_MODE=off` still removes the terminal, and file tools still cannot change anything outside the workspace.
+- Without asking: file changes, which can never leave the workspace, and commands that do not refer to anything outside the working directory.
+- Still asking: commands that name an outside path, `..`, `~`, or an environment variable (also with `TERMINAL_MODE=auto`), `read_file` outside the workspace, and MCP calls and skills set to `ask`. With `-p` these are refused.
+
+**This is not a sandbox.** MinAgent checks the text of the command, not what it does: `npm test` or a script the model wrote runs with your account's permissions and can still reach the whole computer and the network. Only a container or virtual machine prevents that. `/undo` does not cover commands; [`--worktree`](#isolated-copy-worktree) keeps your project files apart. `TERMINAL_MODE=off` still removes the terminal.
 
 ## Isolated copy (worktree)
 
@@ -187,7 +190,7 @@ Files ignored by Git, such as `node_modules` or `.env`, are not copied, so a `VE
 
 The model ends its answer with `GOAL COMPLETED` or `GOAL BLOCKED: reason`. The first completion claim is answered with a request to check the result; only a second one in a row ends the run. It also ends when you press `Esc`, when every tool call of a response is denied, after three answers in a row without tool calls, or after `PERSISTENT_MAX_TURNS` answers (default 50, at most 1000). `/persistent` without a goal resumes the last unfinished one.
 
-Approvals still apply, so an open question waits for you; combine it with YOLO mode to leave it unattended. One `/undo` reverts the file changes of the whole run.
+Approvals still apply, so an open question waits for you; YOLO mode avoids them for work inside the directory. One `/undo` reverts the file changes of the whole run.
 
 ## Activity line
 
@@ -297,6 +300,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/openai.mjs`: OpenAI-compatible SSE client, one-hour timeout, tool-call reassembly, and reasoning deltas.
 - `src/cli.mjs`: command-line options.
 - `src/worktree.mjs`: the Git copy behind `--worktree`.
+- `src/command-scope.mjs`: finds references outside the working directory in a command, for YOLO mode.
 - `src/persistent.mjs`: the loop behind `/persistent`.
 - `src/config.mjs`: `.env` loading and configuration validation.
 - `src/workspace.mjs`: workspace boundaries, file operations, and text search.

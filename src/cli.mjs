@@ -4,11 +4,11 @@ export const USAGE = `Usage: minagent [--plan | --yolo] [--worktree]
        minagent -p "request" [--plan | --yolo] [--worktree] [--persistent] [--stdin] [--json]
 
   -p, --print   Run one request without the interactive terminal and print the answer to stdout; progress goes to
-                stderr. Anything that would ask for approval is refused, except with --yolo.
+                stderr. Anything that would ask for approval is refused.
   --stdin       Add the text piped to stdin to the request (or use it as the request).
   --json        Print a JSON object instead of the answer text.
   --plan        Start in plan mode.
-  --yolo        Start in YOLO mode: nothing asks for approval.
+  --yolo        Start in YOLO mode: file changes and commands in the working directory do not ask.
   --worktree    Work on a copy of the Git repository; review the changes with /worktree before applying them.
                 With -p, the copy and a patch are kept and nothing is applied.
   --persistent  With -p, treat the request as a goal and keep working until it is met.

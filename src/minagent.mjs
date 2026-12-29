@@ -8,6 +8,7 @@ import { createSkillTools, discoverSkills, formatSkillContext } from "./skills.m
 import { chooseContextWindow, loadConfiguration } from "./config.mjs";
 import { createWorkspaceAccess } from "./workspace.mjs";
 import { runTerminalCommand as executeTerminalCommand } from "./terminal-command.mjs";
+import { outsideReference } from "./command-scope.mjs";
 import { redactLikelySecrets } from "./secrets.mjs";
 import { createOpenAiClient } from "./openai.mjs";
 import { buildAutocompleteState, handleAutocompleteKeypress, handleControlJInput, handlePastedInput } from "./editor.mjs";
@@ -98,7 +99,7 @@ const todoList = createTodoList();
 // prompt cache, stay stable between rounds. Within a turn the model sees the list in its update_todos results.
 let todoPromptText = "";
 // "build" allows every configured tool; "plan" offers only the read-only and plan tools (tools.mjs); "yolo" is build
-// without approval questions. Tab switches between build and plan, so YOLO is only reached with /mode yolo or --yolo.
+// without approval questions for file changes and commands that stay in the working directory. Tab switches between build and plan, so YOLO is only reached with /mode yolo or --yolo.
 let agentMode = commandLine.plan ? "plan" : commandLine.yolo ? "yolo" : "build";
 // The mode the model was last told about; a switch is announced with the next user message, so toggling back is silent.
 let modeSeenByModel = modelMode();
@@ -135,12 +136,15 @@ let skillPromptContext = "";
 let skillWarnings = [];
 let mcpConnections = { servers: [], toolDefinitions: [], toolLookup: new Map(), serverGuidance: [], warnings: [], close: async () => {} };
 let interactiveTerminal;
+// Aborted when the terminal closes (Ctrl+C): readline leaves a pending question() unsettled then, which would skip
+// the cleanup in main().
+const terminalClosed = new AbortController();
 // The terminal as approvals see it: asking marks the question as pending.
 const approvalTerminal = {
 	async question(text) {
 		approvalPending = true;
 		try {
-			return await interactiveTerminal.question(text);
+			return await interactiveTerminal.question(text, { signal: terminalClosed.signal });
 		} finally {
 			approvalPending = false;
 		}
@@ -328,14 +332,17 @@ function takePendingNotes() {
 	return pendingModelNotes.splice(0).map((text) => `[MinAgent note: ${text}]`).join("\n");
 }
 
-// YOLO answers for ask; TERMINAL_MODE=off still means no terminal.
-function effectiveTerminalMode() {
-	return agentMode === "yolo" && terminalMode === "ask" ? "auto" : terminalMode;
-}
-
+// YOLO covers only the working directory: a command that refers to a place outside it asks, even with
+// TERMINAL_MODE=auto. TERMINAL_MODE=off still means no terminal.
 function runTerminalCommand(args) {
+	let commandMode = terminalMode;
+	if (agentMode === "yolo" && terminalMode !== "off") {
+		const outside = typeof args.command === "string" ? outsideReference(args.command, rootDirectory) : null;
+		commandMode = outside ? "ask" : "auto";
+		if (outside && !approvals.terminalCommands.has(args.command)) uiPrint(uiText(t("approve.terminalOutside", { reference: outside }), "warning"));
+	}
 	return executeTerminalCommand(args, {
-		terminalMode: effectiveTerminalMode(), terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
+		terminalMode: commandMode, terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
 		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal,
 	});
 }
@@ -353,9 +360,9 @@ function executeTrackedTool(name, args) {
 
 
 function terminalModeLabel() {
-	const mode = effectiveTerminalMode();
-	if (mode === "auto") return t("terminal.auto");
-	if (mode === "ask") return t("terminal.ask");
+	if (agentMode === "yolo" && terminalMode !== "off") return t("terminal.yolo");
+	if (terminalMode === "auto") return t("terminal.auto");
+	if (terminalMode === "ask") return t("terminal.ask");
 	return t("terminal.off");
 }
 
@@ -1458,13 +1465,13 @@ function printIgnoredFiles({ ignored }) {
 // On exit with pending changes: applies them, or returns true when the user gives up the copy. Any other answer, or
 // none, keeps it.
 async function confirmWorktreeExit(terminal) {
-	if (!worktree) return false;
+	if (!worktree || terminalClosed.signal.aborted) return false;
 	const changes = await worktree.changes();
 	if (changes.files.length === 0 && changes.ignored.length === 0) return true;
 	print("");
 	if (changes.files.length > 0) printWorktreeChanges(changes);
 	else printIgnoredFiles(changes);
-	const answer = (await terminal.question(t("worktree.exitQuestion"))).trim().toLowerCase();
+	const answer = (await terminal.question(t("worktree.exitQuestion"), { signal: terminalClosed.signal })).trim().toLowerCase();
 	if (["d", "discard", "descartar"].includes(answer)) return true;
 	if (!["a", "apply", "aplicar"].includes(answer)) return false;
 	if (changes.files.length > 0) await worktree.apply();
@@ -1592,6 +1599,10 @@ async function main() {
 			inputHistory.save(entries);
 		});
 		interactiveTerminal = terminal;
+		terminal.once("close", () => {
+			terminalClosed.abort();
+			activeModelOperationController?.abort();
+		});
 		const pasteState = { active: false, bulkInputChunk: false, skipNextLineFeed: false, lineFeedTimer: undefined };
 		let bracketedPasteEnabled = true;
 		const disableBracketedPaste = () => {
@@ -1736,7 +1747,7 @@ async function main() {
 				changeView.flush();
 				promptActive = true;
 				try {
-					input = await terminal.question(promptText());
+					input = await terminal.question(promptText(), { signal: terminalClosed.signal });
 				} catch {
 					break;
 				} finally {
@@ -1798,8 +1809,8 @@ async function main() {
 			try {
 				removeWorktree = await confirmWorktreeExit(terminal);
 			} catch (error) {
-				// A closed terminal (Ctrl+C) cannot answer, and changes that do not apply must not be lost: keep the copy.
-				if (error?.code !== "ERR_USE_AFTER_CLOSE" && error?.name !== "AbortError") printError(error);
+				// Changes that do not apply, or an answer cut off by Ctrl+C, must not be lost: keep the copy.
+				if (error?.name !== "AbortError") printError(error);
 			}
 		} finally {
 			disableBracketedPaste();
@@ -1812,6 +1823,8 @@ async function main() {
 	} finally {
 		await mcpConnections.close();
 		await finishWorktree(removeWorktree);
+		// Paused input can still keep the process alive after Ctrl+C.
+		stdin.unref?.();
 	}
 }
 
