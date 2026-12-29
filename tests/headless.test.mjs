@@ -14,8 +14,8 @@ import { goalClaim, runPersistentGoal } from "../src/persistent.mjs";
 const sourceDirectory = fileURLToPath(new URL("../src", import.meta.url));
 
 // Runs a copy of MinAgent, so the test never reads the real .env or writes to the real .minagent/.
-// replies: one { text } or { tool, args } per model request.
-async function runMinAgent(t, args, { replies = [], input = "", env = {}, files = {}, setup = () => {} } = {}) {
+// replies: one { text } or { tool, args } per model request. typed: lines entered one by one in a pretend terminal.
+async function runMinAgent(t, args, { replies = [], input = "", typed = [], env = {}, files = {}, setup = () => {} } = {}) {
 	const root = await mkdtemp(join(tmpdir(), "minagent-headless-test-"));
 	const workspace = join(root, "workspace");
 	await mkdir(workspace);
@@ -47,7 +47,8 @@ async function runMinAgent(t, args, { replies = [], input = "", env = {}, files 
 		await new Promise((resolve) => server.close(resolve));
 		await rm(root, { recursive: true, force: true, maxRetries: 5 });
 	});
-	const child = spawn(process.execPath, [join(root, "src", "minagent.mjs"), ...args], {
+	const terminal = "process.stdin.isTTY = process.stdout.isTTY = true; process.stdin.setRawMode = () => process.stdin; process.stdout.columns = 100; process.stdout.rows = 40;";
+	const child = spawn(process.execPath, [...(typed.length > 0 ? ["--import", `data:text/javascript,${encodeURIComponent(terminal)}`] : []), join(root, "src", "minagent.mjs"), ...args], {
 		cwd: workspace,
 		env: {
 			...process.env, OPENAI_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`, OPENAI_MODEL: "fake", OPENAI_CONTEXT_WINDOW: "auto",
@@ -58,10 +59,37 @@ async function runMinAgent(t, args, { replies = [], input = "", env = {}, files 
 	let stderr = "";
 	child.stdout.on("data", (chunk) => { stdout += chunk; });
 	child.stderr.on("data", (chunk) => { stderr += chunk; });
+	const closed = once(child, "close");
+	for (const line of typed) {
+		// The app is ready for the next line when it has printed something and then stayed quiet.
+		for (let seen = -1; seen !== stdout.length || stdout.length === 0;) {
+			seen = stdout.length;
+			await new Promise((resolve) => setTimeout(resolve, 400));
+		}
+		child.stdin.write(line);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		child.stdin.write("\r");
+	}
 	child.stdin.end(input);
-	const [exitCode] = await once(child, "close");
+	const [exitCode] = await closed;
 	return { exitCode, stdout, stderr, requests, workspace };
 }
+
+test("/explore asks for subagents in one request, or in every message until it is turned off", async (t) => {
+	const typed = ["/explore who saves?", "plain", "/explore on", "always", "/mode persistent", "/explore a goal", "/mode build", "/explore off", "plain again", "/exit"];
+	const { exitCode, stdout, requests } = await runMinAgent(t, [], { typed, replies: [{ text: "one" }, { text: "two" }, { text: "three" }, { text: "GOAL BLOCKED: x" }, { text: "five" }] });
+	assert.equal(exitCode, 0, stdout);
+	const sent = requests.map((request) => request.messages.at(-1).content);
+	assert.equal(sent.length, 5, stdout);
+	assert.match(sent[0], /^who saves\?\n\n\[MinAgent note: The user turned on subagents\. First call explore/);
+	assert.equal(sent[1], "plain");
+	assert.deepEqual(requests.map((request) => request.tools.some((tool) => tool.function.name === "explore")), [true, false, true, true, false]);
+	assert.match(sent[2], /^always\n\n\[MinAgent note: The user turned on subagents\. If this request needs/);
+	assert.match(sent[3], /^a goal\n\n\[MinAgent note: .* First call explore[\s\S]*Persistent mode is on/);
+	assert.match(sent[4], /plain again$/);
+	assert.match(stdout, /Subagents.*on ·/);
+	assert.match(stdout, /Subagents.*off ·/);
+});
 
 test("command line: -p needs a request and unknown options are rejected", () => {
 	assert.equal(parseCommandLine([]).print, false);

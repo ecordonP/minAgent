@@ -37,7 +37,7 @@ import { GOAL_INSTRUCTIONS, runPersistentGoal } from "./persistent.mjs";
 import { runVerification } from "./verification.mjs";
 import { createWorktree } from "./worktree.mjs";
 import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs";
-import { EXPLORE_TOOL, EXPLORER_TOOLS, explorerConcurrency, exploreWorkspace } from "./explore.mjs";
+import { EXPLORE_TOOL, EXPLORER_TOOLS, exploreInstructions, explorerConcurrency, exploreWorkspace } from "./explore.mjs";
 import { createSandbox } from "./sandbox.mjs";
 import { setLanguage, t } from "./i18n.mjs";
 import { homedir } from "node:os";
@@ -71,6 +71,9 @@ let contextWindowLimit = null;
 let serverContextSize = null;
 // Requests that llama.cpp serves at once (--parallel), or null when unknown.
 let serverSlots = null;
+// Subagents are off at startup: the model gets the explore tool only after /explore on, or during /explore <request>.
+let exploreAlways = false;
+let exploreThisRequest = false;
 let serverPropsAvailable = false;
 // OPENAI_INPUT as configured; inputModalities drops image while /props reports vision off.
 let configuredInputModalities;
@@ -195,7 +198,7 @@ function modelMode() {
 }
 
 function activeTools() {
-	return toolsForMode(tools, agentMode);
+	return toolsForMode(exploreAlways || exploreThisRequest ? [...tools, EXPLORE_TOOL] : tools, agentMode);
 }
 
 let baseSystemPromptSections = [];
@@ -276,7 +279,6 @@ async function initializeConfiguration() {
 		explore,
 		checkProcess: (args) => backgroundProcesses.check(args, { signal: activeModelOperationController?.signal }),
 	});
-	tools.push(EXPLORE_TOOL);
 	if (terminalMode !== "off") {
 		tools.push(RUN_TERMINAL_TOOL, CHECK_PROCESS_TOOL);
 	}
@@ -373,6 +375,7 @@ function runTerminalCommand(args) {
 }
 
 function explore(args) {
+	if (!exploreAlways && !exploreThisRequest) throw new Error("Subagents are off. Use the other tools.");
 	return exploreWorkspace(args, {
 		workspaceAccess,
 		concurrency: explorerConcurrency(serverSlots),
@@ -568,9 +571,14 @@ const slashCommands = [
 		run: (argument) => manageWorktree(argument.toLowerCase()),
 	},
 	{
+		name: "explore",
+		descriptionKey: "command.explore",
+		run: (argument, _input, fileReferences) => runExploreCommand(argument, fileReferences),
+	},
+	{
 		name: "persistent",
 		descriptionKey: "command.persistent",
-		run: (argument) => pursueGoal(argument),
+		run: (argument, _input, fileReferences) => pursueGoal(argument, { fileReferences }),
 	},
 	{
 		name: "think",
@@ -1462,9 +1470,10 @@ function readCommandLine() {
 // attachments in it. With persistent, the turn lasts until the goal ends (persistent.mjs); goalText is that goal when
 // input is only a reply about it.
 // Resolves { answer, goal }, where goal is the runPersistentGoal() result or null, or undefined when the user stopped it.
-async function runUserTurn(input, { fileReferences = [], extraText = "", persistent = false, goalText = input } = {}) {
+async function runUserTurn(input, { fileReferences = [], extraText = "", persistent = false, goalText = input, explore = false } = {}) {
 	const { message } = await prepareUserMessage(input, fileReferences);
-	for (const text of [extraText, persistent ? GOAL_INSTRUCTIONS : ""].filter(Boolean)) {
+	const exploreText = explore || exploreAlways ? exploreInstructions({ always: !explore }) : "";
+	for (const text of [extraText, exploreText, persistent ? GOAL_INSTRUCTIONS : ""].filter(Boolean)) {
 		if (typeof message.content === "string") message.content = [message.content, text].filter(Boolean).join("\n\n");
 		else message.content.push({ type: "text", text });
 	}
@@ -1475,6 +1484,7 @@ async function runUserTurn(input, { fileReferences = [], extraText = "", persist
 	};
 	changeView.beginTurn();
 	checkpoints.beginTurn(input);
+	exploreThisRequest = explore;
 	try {
 		return await runInterruptibleModelOperation(
 			async (signal) => {
@@ -1496,6 +1506,7 @@ async function runUserTurn(input, { fileReferences = [], extraText = "", persist
 			() => uiPrint(uiText(t("turn.stopped"), "warning")),
 		);
 	} finally {
+		exploreThisRequest = false;
 		checkpoints.endTurn();
 	}
 }
@@ -1581,7 +1592,29 @@ async function finishWorktree(remove) {
 
 // /persistent and persistent mode: works on a goal until it is met, blocked, or stopped; approvals apply as in any
 // turn. With reply, input answers the question that blocked the unfinished goal.
-async function pursueGoal(input, { fileReferences = [], reply = false } = {}) {
+// Sends a message in the current mode.
+function sendMessage(input, options) {
+	return agentMode === "persistent" ? pursueGoal(input, { ...options, reply: goalBlocked }) : runUserTurn(input, options);
+}
+
+// /explore <request> uses subagents for that request; on and off change it for every message.
+async function runExploreCommand(argument, fileReferences) {
+	const setting = argument.toLowerCase();
+	if (argument && setting !== "on" && setting !== "off") {
+		try {
+			await sendMessage(argument, { fileReferences, explore: true });
+		} finally {
+			await saveCurrentSession();
+		}
+		return;
+	}
+	if (setting) exploreAlways = setting === "on";
+	print("");
+	uiPrint(`${uiText(t("explore.title"), "magenta", true)} ${uiText(t(exploreAlways ? "explore.on" : "explore.off", { count: explorerConcurrency(serverSlots) }), "pale")}`);
+	if (!setting) uiPrint(uiText(t("explore.usage"), "muted"));
+}
+
+async function pursueGoal(input, { fileReferences = [], reply = false, explore = false } = {}) {
 	const goal = reply ? `${unfinishedGoal}\n\nThe user's answer to your question: ${input}` : input || unfinishedGoal;
 	if (!goal || agentMode === "plan") {
 		uiPrint(uiText(t(goal ? "persistent.planMode" : "persistent.usage"), "warning"));
@@ -1590,7 +1623,7 @@ async function pursueGoal(input, { fileReferences = [], reply = false } = {}) {
 	unfinishedGoal = goal;
 	goalBlocked = false;
 	try {
-		const result = (await runUserTurn(input || goal, { fileReferences, persistent: true, goalText: goal }))?.goal ?? { status: "stopped" };
+		const result = (await runUserTurn(input || goal, { fileReferences, persistent: true, goalText: goal, explore }))?.goal ?? { status: "stopped" };
 		if (result.status === "completed") unfinishedGoal = "";
 		goalBlocked = result.status === "blocked";
 		uiPrint(uiText(goalOutcome(result), result.status === "completed" ? "added" : "warning", true));
@@ -1861,16 +1894,16 @@ async function main() {
 				// A leading /name is a command; paths such as /usr/bin/tool still go to the model.
 				const commandMatch = prompt.match(/^\/([a-z][\w-]*)(?:\s+([\s\S]*))?$/i);
 				const userCommand = parseUserCommand(prompt);
+				const fileReferences = [...selectedFileReferences];
+				selectedFileReferences.clear();
 				try {
 					if (userCommand) {
-						selectedFileReferences.clear();
 						clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
 						printUserBubble(input);
 						await runUserShellCommand(userCommand);
 						continue;
 					}
 					if (commandMatch) {
-						selectedFileReferences.clear();
 						clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
 						printUserBubble(input);
 						const command = findSlashCommand(commandMatch[1]);
@@ -1878,17 +1911,14 @@ async function main() {
 							uiPrint(uiText(t("command.unknown", { name: commandMatch[1] }), "warning"));
 							continue;
 						}
-						const outcome = await command.run(commandMatch[2]?.trim() ?? "", input);
+						const outcome = await command.run(commandMatch[2]?.trim() ?? "", input, fileReferences);
 						if (outcome?.exit) break;
 						if (outcome?.newConversation) firstPrompt = true;
 						continue;
 					}
-					const fileReferences = [...selectedFileReferences];
-					selectedFileReferences.clear();
 					clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
 					printUserBubble(input);
-					if (agentMode === "persistent") await pursueGoal(input, { fileReferences, reply: goalBlocked });
-					else await runUserTurn(input, { fileReferences });
+					await sendMessage(input, { fileReferences });
 				} catch (error) {
 					printError(error);
 				}

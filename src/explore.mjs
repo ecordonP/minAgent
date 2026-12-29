@@ -45,6 +45,11 @@ const SYSTEM_PROMPT = [
 
 const LIMIT_NOTE = "[MinAgent note: no more tools are available. Write your report now from what you have read, and say what is left unchecked.]";
 
+// Added to a user message: by /explore <request>, or to every message (always) while /explore is on.
+export function exploreInstructions({ always = false } = {}) {
+	return `[MinAgent note: The user turned on subagents. ${always ? "If this request needs information from several files, first call" : "First call"} explore with separate, self-contained questions that cover what you need to know. Then continue from the reports, and read again only the lines you will edit or that decide the answer.]`;
+}
+
 // How many subagents run at once. One slot stays free, so the main conversation keeps its prompt cache.
 export function explorerConcurrency(totalSlots) {
 	return totalSlots ? Math.max(1, totalSlots - 1) : DEFAULT_CONCURRENCY;

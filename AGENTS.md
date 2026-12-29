@@ -109,6 +109,7 @@ MinAgent/
 - `--worktree`: `rootDirectory` is the copy and `projectDirectory` the real folder (sessions and history use the latter). `snapshot()` records files through a temporary index as an unreferenced commit; changes are the diff between two snapshots. `finishWorktree()` runs after the MCP servers close, because an open folder cannot be removed on Windows.
 - Sandbox: `runShellCommand({ sandbox })` spawns `sandbox.spawnArguments(command)` instead of the shell; `run_terminal` and the verification pass it, `!command` does not. `sandbox-runner.py` never mounts the workspace writable: Windows drives reach `.git` as `.GIT` or `GIT~1`, so changes go to an overlay and `copy_changes()` copies them back without `.git` or links. Any new path from sandbox to host must keep that rule.
 - Subagents: `explore` runs one `runAgentTurn()` per question with its own messages, read tracker, and `EXPLORER_TOOLS` (a fixed allowlist, no tool runner), so its reads are not read evidence for the main conversation. `explorerConcurrency(serverSlots)` leaves one llama.cpp slot free, and the different tool order keeps the main conversation's slot from being reused.
+- `/explore`: `exploreInstructions()` is added to the user message and `activeTools()` offers the tool, during one request (`exploreThisRequest`) or all (`exploreAlways`); off at startup. `sendMessage()` picks a turn or `pursueGoal()` by mode; commands get the selected `fileReferences` as the third argument.
 - Background processes: `run_terminal` with `background: true` calls `startBackground` after the approval; `stopAll()` runs on `/new`, `/resume`, and exit, before the worktree is removed. The first one in the sandbox calls `shareNetwork()`: a holder process owns an empty network that later commands join, so they reach each other's servers.
 - Persistent mode: build tools and approvals, but `main()` sends each message to `pursueGoal()`; after a `blocked` result (`goalBlocked`) the next message is a reply added to `unfinishedGoal`.
 - Persistent goals: `runUserTurn(goal, { persistent: true })` loops `requestAssistantTurn()` through `runPersistentGoal()`, one `conversation.startTurn()` per answer (so earlier results can be pruned) inside one checkpoint group. The goal is repeated in every note because compaction may drop the first message.
@@ -159,6 +160,7 @@ MinAgent/
 | `/mcp` | MCP servers with transport, status and error, their tools, "always" approvals, and warnings |
 | `/processes [stop [id]]` | List or stop the background processes |
 | `/worktree [apply\|discard]` | With `--worktree`: show, apply, or discard the changes |
+| `/explore [request\|on\|off]` | Investigate with subagents for one request, or turn them on or off (off at startup) |
 | `/persistent [goal]` | Work on a goal until it is met, or resume the last unfinished one |
 | `/mode [plan\|build\|yolo\|persistent]` | Persistent takes every message as a goal. YOLO is build without questions inside the working directory. Build offers every configured tool; plan only reads the workspace and reads/writes `plans/*.md`. `Tab` goes through them |
 | `/think [on\|off\|auto]` | Show or change the thinking mode; also shows sampling values |
@@ -200,7 +202,7 @@ Sessions are saved to `.minagent/sessions/<workspace hash>/<id>.json` in the ins
 | `read_plan` | Plan mode only: read `plans/<name>.md`, or list the plans without `name` | As `read_file` |
 | `write_plan` | Plan mode only: create or replace `plans/<name>.md` (`.md` added; no folders) | As `write_file`, including `EDIT_MODE=ask` and `/undo` |
 | `update_todos` | Replace the task list shown to the user and added to the system prompt | 20 items, 200 characters each |
-| `explore` | Answer 1-4 questions with parallel read-only subagents | 20 rounds each, reports up to 8,000 characters; also in plan mode |
+| `explore` | Answer 1-4 questions with parallel read-only subagents | 20 rounds each, reports up to 8,000 characters; only after `/explore`, also in plan mode |
 | `check_process` | New output, status, or stop of a process started with `background: true` | Offered with `run_terminal`; 8 running processes, waits up to 60 s |
 | `run_terminal` | Run a shell command in the workspace | 120 s by default, `timeout_seconds` up to 600; keeps the first 2 KiB and last 14 KiB of output (`createOutputBuffer()`), cleaned by `commandOutputText()`. Only when `TERMINAL_MODE` is `auto` or `ask`; `ask` requires approval |
 
