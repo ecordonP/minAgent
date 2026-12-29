@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCommandLine } from "../src/cli.mjs";
 import { outsideReference } from "../src/command-scope.mjs";
@@ -180,14 +180,17 @@ test("a persistent goal ends when blocked, stalled, out of turns, denied, or sto
 test("-p --worktree leaves the project alone and returns a patch that applies", async (t) => {
 	const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"] }).toString();
 	const replies = [{ tool: "read_file", args: { path: "a.txt" } }, { tool: "write_file", args: { path: "a.txt", content: "changed\n" } }, { text: "Done." }];
+	const gitOnlyPath = process.platform === "win32" ? dirname(execFileSync("where.exe", ["git"]).toString().split(/\r?\n/)[0]) : "/nonexistent";
 	const setup = (workspace) => {
 		git(workspace, "init", "-q");
 		git(workspace, "add", "-A");
 		git(workspace, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "first");
 	};
-	const [run, unchanged, noRepository] = await Promise.all([
+	const [run, unchanged, noSandbox, noRepository] = await Promise.all([
 		runMinAgent(t, ["-p", "go", "--worktree", "--json"], { files: { "a.txt": "original\n" }, setup, replies }),
 		runMinAgent(t, ["-p", "go", "--worktree", "--json"], { files: { "a.txt": "original\n" }, setup, replies: [{ text: "Nothing to do." }] }),
+		// ComSpec and git stay reachable, but neither wsl.exe nor python3.
+		runMinAgent(t, ["-p", "go", "--worktree"], { files: { "a.txt": "original\n" }, setup, env: { TERMINAL_SANDBOX: "on", PATH: gitOnlyPath, Path: gitOnlyPath } }),
 		runMinAgent(t, ["-p", "go", "--worktree", "--json"], { env: { GIT_CEILING_DIRECTORIES: tmpdir() } }),
 	]);
 	assert.equal(run.exitCode, 0, run.stderr);
@@ -198,6 +201,11 @@ test("-p --worktree leaves the project alone and returns a patch that applies", 
 	assert.equal((await readFile(join(run.workspace, "a.txt"), "utf8")).trimEnd(), "changed");
 	assert.deepEqual(JSON.parse(unchanged.stdout).worktree, { files: [] });
 	assert.equal(git(unchanged.workspace, "worktree", "list").trim().split("\n").length, 1, "an unused copy is removed");
+	assert.equal(noSandbox.exitCode, 1);
+	// Elsewhere git and python3 share a folder, so the run already stops for lack of git.
+	if (process.platform === "win32") assert.match(noSandbox.stderr, /TERMINAL_SANDBOX could not start/);
+	assert.equal(noSandbox.requests.length, 0);
+	assert.equal(git(noSandbox.workspace, "worktree", "list").trim().split("\n").length, 1);
 	assert.equal(noRepository.exitCode, 1);
 	assert.match(JSON.parse(noRepository.stdout).error, /needs a Git repository/);
 	await assert.rejects(access(join(noRepository.workspace, "..", ".minagent", "worktrees")), { code: "ENOENT" });

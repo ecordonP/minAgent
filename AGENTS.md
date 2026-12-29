@@ -18,6 +18,8 @@ MinAgent/
 │   ├── cli.mjs             # Command-line options (-p, --json, --stdin, --plan, --yolo, --persistent, --worktree)
 │   ├── worktree.mjs        # createWorktree(): isolated Git copy, its changes, apply, discard
 │   ├── command-scope.mjs   # outsideReference(): what a command names outside the working directory (YOLO)
+│   ├── sandbox.mjs         # createSandbox(): run commands with bubblewrap, on Windows through WSL (TERMINAL_SANDBOX)
+│   ├── sandbox-runner.py   # Runs inside Linux: overlay, seccomp filter, copy of the changes back to the workspace
 │   ├── persistent.mjs      # runPersistentGoal(): continue a goal until completed, blocked, or stopped
 │   ├── ui.mjs              # Terminal presentation: colors, bubbles, panels, tool headers, diffs, autocomplete panel
 │   ├── change-view.mjs     # Ctrl+O change view and tool-result display
@@ -60,6 +62,7 @@ MinAgent/
     ├── agent.test.mjs
     ├── core.test.mjs
     ├── worktree.test.mjs   # Real Git repositories in temporary folders
+    ├── sandbox.test.mjs    # Real sandbox; skipped where WSL or bubblewrap is missing
     ├── headless.test.mjs   # Runs a copy of the whole app with -p against a local fake endpoint
     └── mcp.test.mjs
 ```
@@ -99,6 +102,7 @@ MinAgent/
 - Headless (`-p`): the module-level `stdout` in `minagent.mjs` is stderr, so all interface output goes there; only `writeHeadlessResult()` writes to `processStdout`. `runHeadless()` and the prompt loop share `runUserTurn()`. `interactiveTerminal` stays undefined, so every approval throws and becomes a tool error.
 - YOLO: `agentMode` `yolo` offers the build tools (`modelMode()` hides it from the model) and approves only what stays in the working directory: file changes (`isYolo` in `createApprovals()`) and commands without an `outsideReference()` (`command-scope.mjs`, a text check, not a sandbox). Outside reads, MCP, and skills keep their own approval.
 - `--worktree`: `rootDirectory` is the copy and `projectDirectory` the real folder (sessions and history use the latter). `snapshot()` records files through a temporary index as an unreferenced commit; changes are the diff between two snapshots. `finishWorktree()` runs after the MCP servers close, because an open folder cannot be removed on Windows.
+- Sandbox: `runShellCommand({ sandbox })` spawns `sandbox.spawnArguments(command)` instead of the shell; `run_terminal` and the verification pass it, `!command` does not. `sandbox-runner.py` never mounts the workspace writable: Windows drives reach `.git` as `.GIT` or `GIT~1`, so changes go to an overlay and `copy_changes()` copies them back without `.git` or links. Any new path from sandbox to host must keep that rule.
 - Persistent mode: build tools and approvals, but `main()` sends each message to `pursueGoal()`; after a `blocked` result (`goalBlocked`) the next message is a reply added to `unfinishedGoal`.
 - Persistent goals: `runUserTurn(goal, { persistent: true })` loops `requestAssistantTurn()` through `runPersistentGoal()`, one `conversation.startTurn()` per answer (so earlier results can be pruned) inside one checkpoint group. The goal is repeated in every note because compaction may drop the first message.
 - Slash commands live in one registry, `slashCommands`: `{ name, aliases?, description, run(argument, input) }`. `run` may return `{ exit: true }` or `{ newConversation: true }`. Autocomplete, the `/` menu, and dispatch in `main()` all read it; add a command only there. `/name` with an unknown name prints a warning; `/path/like/this` is sent to the model.
@@ -120,6 +124,7 @@ MinAgent/
 | `OPENAI_MAX_TOKENS` | `max_tokens` per response (1-1,000,000), sent with the sampling fields; a request's own `maxTokens` (compaction, `/init`) wins | unset (server default) |
 | `WORKSPACE_LIST_LIMIT` | `0` no inventory, `-1` all entries, or per-directory limit | `0` |
 | `TERMINAL_MODE` | `auto`, `ask`, or `off` (lowercase) | `ask` |
+| `TERMINAL_SANDBOX` | `off`, `on` (no network), or `network`: run `run_terminal` and `VERIFY_COMMAND` in the Linux sandbox | `off` |
 | `EDIT_MODE` | `auto`, or `ask` to approve each file change after seeing its diff | `auto` |
 | `SKILLS_MODE` | `auto`, `ask` (approve each skill load), or `off`; searches `skills/` and `.agents/skills/` in the install directory and the workspace, then `~/.agents/skills` (first name wins, 24 skills max). Legacy `SKILLS_ENABLED=on` means `auto` | `off` |
 | `MCP_MODE` | `auto`, `ask` (approve each call), or `off`. Legacy `MCP_ENABLED=on` means `ask` (`parseFeatureMode()`) | `off` |

@@ -36,6 +36,7 @@ import { createTodoList, formatTodos } from "./todos.mjs";
 import { GOAL_INSTRUCTIONS, runPersistentGoal } from "./persistent.mjs";
 import { runVerification } from "./verification.mjs";
 import { createWorktree } from "./worktree.mjs";
+import { createSandbox } from "./sandbox.mjs";
 import { setLanguage, t } from "./i18n.mjs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -76,6 +77,8 @@ let inputModalities;
 let showReasoning;
 let workspaceListLimit;
 let terminalMode;
+// Runs the model's commands and the verification in isolation; null with TERMINAL_SANDBOX=off.
+let sandbox = null;
 let terminalCommandShell;
 let skillsMode;
 let mcpMode;
@@ -225,6 +228,14 @@ async function initializeConfiguration() {
 		rootDirectory = worktree.rootDirectory;
 		pendingModelNotes.push("The workspace is a separate Git worktree of the user's project; the user reviews your changes before they reach it. Files ignored by Git, such as installed dependencies or .env, are not in it.");
 	}
+	if (config.sandboxMode !== "off") {
+		try {
+			sandbox = await createSandbox({ mode: config.sandboxMode, rootDirectory });
+		} catch (error) {
+			await worktree?.remove();
+			throw error;
+		}
+	}
 	configuredInputModalities = inputModalities;
 	contextWindowLimit = config.contextWindowLimit;
 	conversation.applyContextWindow(config.contextWindow);
@@ -280,7 +291,7 @@ async function initializeOptionalFeatures() {
 		warnings.push(...mcpConnections.warnings);
 	}
 	baseSystemPromptSections = buildBaseSystemPrompt({
-		workspaceName, workspaceListLimit, terminalMode, terminalCommandShell, skillPromptContext, mcpConnections,
+		workspaceName, workspaceListLimit, terminalMode, terminalCommandShell, skillPromptContext, mcpConnections, sandbox,
 	});
 	refreshSystemPrompt();
 	return warnings;
@@ -337,17 +348,17 @@ function takePendingNotes() {
 }
 
 // YOLO covers only the working directory: a command that refers to a place outside it asks, even with
-// TERMINAL_MODE=auto. TERMINAL_MODE=off still means no terminal.
+// TERMINAL_MODE=auto; the sandbox already keeps commands inside. TERMINAL_MODE=off still means no terminal.
 function runTerminalCommand(args) {
 	let commandMode = terminalMode;
 	if (agentMode === "yolo" && terminalMode !== "off") {
-		const outside = typeof args.command === "string" ? outsideReference(args.command, rootDirectory) : null;
+		const outside = !sandbox && typeof args.command === "string" ? outsideReference(args.command, rootDirectory) : null;
 		commandMode = outside ? "ask" : "auto";
 		if (outside && !approvals.terminalCommands.has(args.command)) uiPrint(uiText(t("approve.terminalOutside", { reference: outside }), "warning"));
 	}
 	return executeTerminalCommand(args, {
 		terminalMode: commandMode, terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
-		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal,
+		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal, sandbox,
 	});
 }
 
@@ -364,6 +375,11 @@ function executeTrackedTool(name, args) {
 
 
 function terminalModeLabel() {
+	const label = terminalApprovalLabel();
+	return sandbox && terminalMode !== "off" ? `${label} · ${t(`sandbox.${sandbox.mode}`)}` : label;
+}
+
+function terminalApprovalLabel() {
 	if (agentMode === "yolo" && terminalMode !== "off") return t("terminal.yolo");
 	if (terminalMode === "auto") return t("terminal.auto");
 	if (terminalMode === "ask") return t("terminal.ask");
@@ -1299,7 +1315,7 @@ function verificationOutcomeLabel(result) {
 async function verifyTurnChanges(signal) {
 	if (!verifyCommand || !turnChangedFiles || agentMode === "plan") return null;
 	printToolStart("verify", { command: verifyCommand });
-	const result = await runVerification(verifyCommand, { shell: terminalCommandShell, cwd: rootDirectory, signal });
+	const result = await runVerification(verifyCommand, { shell: terminalCommandShell, cwd: rootDirectory, signal, sandbox });
 	if (result.aborted || signal?.aborted) {
 		uiPrint(uiText(t("turn.stopped"), "warning"));
 		return null;

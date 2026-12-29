@@ -26,7 +26,7 @@ export function commandOutputText(value) {
 }
 
 export async function runTerminalCommand(args, {
-	terminalMode, terminalCommandShell, rootDirectory, interactiveTerminal, print, uiPrint, uiText, approvedCommands, signal,
+	terminalMode, terminalCommandShell, rootDirectory, interactiveTerminal, print, uiPrint, uiText, approvedCommands, signal, sandbox,
 }) {
 	if (terminalMode === "off") throw new Error("Terminal access is disabled by TERMINAL_MODE.");
 	if (typeof args.command !== "string" || !args.command.trim()) throw new Error("command must be a non-empty string.");
@@ -48,12 +48,13 @@ export async function runTerminalCommand(args, {
 	}
 
 	const result = await runShellCommand(args.command, {
-		shell: terminalCommandShell, cwd: rootDirectory, signal, timeoutMs: timeoutSeconds * 1000, headLimit: OUTPUT_HEAD_LIMIT, outputLimit: OUTPUT_TAIL_LIMIT,
+		shell: terminalCommandShell, cwd: rootDirectory, signal, sandbox, timeoutMs: timeoutSeconds * 1000, headLimit: OUTPUT_HEAD_LIMIT, outputLimit: OUTPUT_TAIL_LIMIT,
 	});
 	if (result.startError) return `Could not start the command: ${result.startError}`;
 	const notes = [];
 	if (result.aborted) notes.push("Command stopped by the user.");
 	if (result.timedOut) notes.push(`Command stopped after ${timeoutSeconds} seconds.${timeoutSeconds < MAX_COMMAND_TIMEOUT_SECONDS ? ` If it only needs longer, run it again with a larger timeout_seconds (at most ${MAX_COMMAND_TIMEOUT_SECONDS}).` : ""}`);
+	if (sandbox && (result.aborted || result.timedOut)) notes.push("Its file changes were discarded.");
 	if (result.outputLeftOpen) notes.push("A background process kept the output open and may still be running.");
 	if (result.truncated) notes.push("The middle of the output was left out. To see it, run a command that filters the output.");
 	return [
@@ -64,10 +65,10 @@ export async function runTerminalCommand(args, {
 }
 
 // Runs a shell command and collects stdout and stderr together. Long output never stops the command: the first
-// headLimit bytes and the last outputLimit bytes are kept, cut at line ends when possible.
+// headLimit bytes and the last outputLimit bytes are kept, cut at line ends when possible. With sandbox (sandbox.mjs) the command runs in it instead of in shell.
 // Resolves { exitCode, signal, output, truncated, timedOut, aborted, outputLeftOpen, startError }; it never rejects.
 // outputLeftOpen: a background process outlived the stopped command and still held its output.
-export function runShellCommand(command, { shell, cwd, timeoutMs = 120_000, headLimit = 0, outputLimit = 64 * 1024, signal } = {}) {
+export function runShellCommand(command, { shell, cwd, timeoutMs = 120_000, headLimit = 0, outputLimit = 64 * 1024, signal, sandbox } = {}) {
 	return new Promise((resolveResult) => {
 		let head = Buffer.alloc(0);
 		let chunks = [];
@@ -75,10 +76,12 @@ export function runShellCommand(command, { shell, cwd, timeoutMs = 120_000, head
 		let bytesDropped = 0;
 		let timedOut = false;
 		let aborted = false;
-		const child = spawn(command, {
+		const [file, args] = sandbox ? sandbox.spawnArguments(command) : [command, []];
+		const child = spawn(file, args, {
 			cwd,
-			env: childEnvironment(),
-			shell,
+			// Without WSL_UTF8, wsl.exe writes its own messages in UTF-16.
+			env: sandbox ? { ...childEnvironment(), WSL_UTF8: "1" } : childEnvironment(),
+			shell: sandbox ? false : shell,
 			windowsHide: true,
 			detached: process.platform !== "win32",
 			stdio: ["ignore", "pipe", "pipe"],

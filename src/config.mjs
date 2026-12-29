@@ -160,6 +160,12 @@ export function parseTerminalMode(value, name = "TERMINAL_MODE") {
 	throw new Error(`${name} must be lowercase: auto, ask, or off.`);
 }
 
+export function parseSandboxMode(value) {
+	const normalized = value?.trim() || "off";
+	if (["off", "on", "network"].includes(normalized)) return normalized;
+	throw new Error("TERMINAL_SANDBOX must be lowercase: off, on, or network.");
+}
+
 // SKILLS_MODE / MCP_MODE (auto, ask, off). The older SKILLS_ENABLED / MCP_ENABLED (on, off) still work when the mode
 // is unset: on keeps its earlier behavior, which is `enabledMode`.
 export function parseFeatureMode(env, name, legacyName, enabledMode) {
@@ -234,6 +240,7 @@ export async function loadConfiguration({ appDirectory, cwd = process.cwd(), env
 		...compactionBudgets(contextWindow),
 		workspaceListLimit: parseDirectoryEntryLimit(env.WORKSPACE_LIST_LIMIT),
 		terminalMode,
+		sandboxMode: parseSandboxMode(env.TERMINAL_SANDBOX),
 		terminalCommandShell: process.platform === "win32" ? (env.ComSpec?.trim() || "cmd.exe") : "/bin/sh",
 		skillsMode: parseFeatureMode(env, "SKILLS_MODE", "SKILLS_ENABLED", "auto"),
 		showReasoning: parseBooleanSetting(env.OPENAI_SHOW_REASONING, "OPENAI_SHOW_REASONING", false),

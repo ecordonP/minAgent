@@ -6,9 +6,9 @@ export const VERIFY_OUTPUT_LIMIT = 16 * 1024;
 
 // Runs the user's verification command (VERIFY_COMMAND or /verify) in the workspace. It is the user's own command,
 // so it needs no approval and runs even when TERMINAL_MODE=off. Resolves { ok, aborted, exitCode, output, durationMs, report }.
-export async function runVerification(command, { shell, cwd, signal, timeoutMs = VERIFY_TIMEOUT_MS, run = runShellCommand }) {
+export async function runVerification(command, { shell, cwd, signal, sandbox, timeoutMs = VERIFY_TIMEOUT_MS, run = runShellCommand }) {
 	const startedAt = performance.now();
-	const result = await run(command, { shell, cwd, signal, timeoutMs, outputLimit: VERIFY_OUTPUT_LIMIT });
+	const result = await run(command, { shell, cwd, signal, sandbox, timeoutMs, outputLimit: VERIFY_OUTPUT_LIMIT });
 	const durationMs = performance.now() - startedAt;
 	const output = commandOutputText(result.output ?? "").trimEnd();
 	const ok = !result.startError && !result.timedOut && !result.aborted && result.exitCode === 0;

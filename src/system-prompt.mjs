@@ -4,7 +4,7 @@ import { formatMcpContext } from "./mcp.mjs";
 // The system prompt is built from named sections so /context can report tokens per section.
 // Base sections depend only on startup settings; composeSystemPrompt() adds the parts that change during a session.
 export function buildBaseSystemPrompt({
-	workspaceName, workspaceListLimit, terminalMode, terminalCommandShell, skillPromptContext, mcpConnections,
+	workspaceName, workspaceListLimit, terminalMode, terminalCommandShell, skillPromptContext, mcpConnections, sandbox,
 	platform = process.platform, env = process.env,
 }) {
 	const sections = [{
@@ -28,7 +28,7 @@ export function buildBaseSystemPrompt({
 			: "auto; commands run without approval";
 		sections.push({
 			name: "Terminal",
-			content: `Terminal mode: ${mode}. Commands use user permissions and may access paths outside the workspace. ${describeTerminalEnvironment(terminalCommandShell, platform, env)}`,
+			content: `Terminal mode: ${mode}. ${sandbox ? describeSandbox(sandbox) : `Commands use user permissions and may access paths outside the workspace. ${describeTerminalEnvironment(terminalCommandShell, platform, env)}`}`,
 		});
 	}
 	if (skillPromptContext) sections.push({ name: "Skills", content: skillPromptContext });
@@ -51,6 +51,15 @@ export function composeSystemPrompt(baseSections, { agentsContext, compactedSumm
 		sections.push({ name: "Plan mode", content: "Plan mode is on: only the read, search, and list tools, update_todos, read_plan, and write_plan are available; file changes, commands, skills, and MCP tools are not. Investigate the workspace, then answer with a concrete plan: files, changes, and verification steps. Plans live in plans/: use read_plan to list or read them, and write_plan to save one when the user asks." });
 	}
 	return { sections, content: sections.map(({ content }) => content).join("\n\n") };
+}
+
+function describeSandbox({ mode, programs }) {
+	return [
+		"Commands run with bash in a Linux sandbox that contains only the workspace and the system programs. Use Linux syntax and relative paths; Windows programs do not work.",
+		`Of the usual developer programs, it has ${programs.join(", ") || "none"}; if another one is needed, tell the user, because nothing can be installed in the system.`,
+		mode === "network" ? "" : "There is no network.",
+		"File changes are kept when the command ends, except links and anything inside .git, so do not commit. Background processes end with the command.",
+	].filter(Boolean).join(" ");
 }
 
 export function describeTerminalEnvironment(terminalCommandShell, platform = process.platform, env = process.env) {

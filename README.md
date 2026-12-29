@@ -26,6 +26,7 @@ OPENAI_SHOW_REASONING=off
 OPENAI_THINKING=auto
 WORKSPACE_LIST_LIMIT=0
 TERMINAL_MODE=off
+TERMINAL_SANDBOX=off
 EDIT_MODE=auto
 MAX_TOOL_ROUNDS=32
 UI_LANGUAGE=en
@@ -171,7 +172,19 @@ Compaction also runs automatically once the context passes 85% of the window. It
 - Without asking: file changes, which can never leave the workspace, and commands that do not refer to anything outside the working directory.
 - Still asking: commands that name an outside path, `..`, `~`, or an environment variable (also with `TERMINAL_MODE=auto`), `read_file` outside the workspace, and MCP calls and skills set to `ask`. With `-p` these are refused.
 
-**This is not a sandbox.** MinAgent checks the text of the command, not what it does: `npm test` or a script the model wrote runs with your account's permissions and can still reach the whole computer and the network. Only a container or virtual machine prevents that. `/undo` does not cover commands; [`--worktree`](#isolated-copy-worktree) keeps your project files apart. `TERMINAL_MODE=off` still removes the terminal.
+**This is not a sandbox.** MinAgent checks the text of the command, not what it does: `npm test` or a script the model wrote runs with your account's permissions and can still reach the whole computer and the network. [`TERMINAL_SANDBOX=on`](#command-sandbox) prevents that. `/undo` does not cover commands; [`--worktree`](#isolated-copy-worktree) keeps your project files apart. `TERMINAL_MODE=off` still removes the terminal.
+
+## Command sandbox
+
+`TERMINAL_SANDBOX=on` runs the model's commands and `VERIFY_COMMAND` with [bubblewrap](https://github.com/containers/bubblewrap), on Windows inside your default WSL 2 distribution. Whatever a command starts sees only the workspace and, read-only, the Linux system programs: no other files, no Windows programs, and no network. `TERMINAL_SANDBOX=network` allows the network, for example for `npm install`; then commands also reach services on your computer and local network, and can send out any file of the workspace.
+
+It needs bubblewrap 0.11 or later and python3 (`sudo apt install bubblewrap python3`). MinAgent tests it at startup and does not start if it fails, so commands never run outside by accident. Keep in mind:
+
+- Commands run in Linux with bash. Programs such as Node.js must be installed in the distribution, system-wide (`sudo apt install nodejs npm`); the ones installed on Windows or in your Linux home folder are not visible. `node_modules` with native modules built on Windows may not work.
+- A command works on a temporary layer, and its changes are copied to the workspace when it ends. If it is stopped or times out, they are discarded.
+- Changes inside `.git` are never copied, because Git would later run its hooks and configuration outside the sandbox: the model can run `git status` and `git diff`, but not commit. Links are not copied either. Folders with a Git repository inside are not deleted.
+- In YOLO mode, commands do not ask, whatever paths they name.
+- Not in the sandbox: the file tools (confined to the workspace on their own), MCP servers, and your own `!command`. Files that the model writes are still ordinary files: a script or `package.json` that you run yourself later runs without the sandbox.
 
 ## Isolated copy (worktree)
 
@@ -303,6 +316,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/cli.mjs`: command-line options.
 - `src/worktree.mjs`: the Git copy behind `--worktree`.
 - `src/command-scope.mjs`: finds references outside the working directory in a command, for YOLO mode.
+- `src/sandbox.mjs` and `src/sandbox-runner.py`: the command sandbox; the second one runs inside Linux.
 - `src/persistent.mjs`: the loop behind `/persistent`.
 - `src/config.mjs`: `.env` loading and configuration validation.
 - `src/workspace.mjs`: workspace boundaries, file operations, and text search.
