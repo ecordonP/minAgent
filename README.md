@@ -89,7 +89,7 @@ It can also be started directly:
 node "C:\path\to\MinAgent\src\minagent.mjs"
 ```
 
-The workspace is the directory where the command is launched. `list_directory`, file changes, and files selected through `@` are confined to it. `read_file` and an image path explicitly written in the prompt can read one specifically named file outside it, but cannot list outside directories. MinAgent asks before each `read_file` outside the workspace, in every mode; `a` allows that file until exit. Terminal commands and configured MCP servers run with the user's account permissions.
+The workspace is the directory where the command is launched. `list_directory`, file changes, and files selected through `@` are confined to it. `read_file` and an image path explicitly written in the prompt can read one specifically named file outside it, but cannot list outside directories. MinAgent asks before each `read_file` outside the workspace, in every mode but [YOLO](#yolo-mode); `a` allows that file until exit. Terminal commands and configured MCP servers run with the user's account permissions.
 
 File paths are relative to that directory. To read a file outside it, pass its explicit absolute path or a relative path such as `../notes.txt` to `read_file`; outside directories cannot be listed and other file tools cannot change them. If MinAgent is started in `Test`, use `README.md` for `Test/README.md`. A redundant `Test/README.md` also resolves to the root file when there is no real `Test` subdirectory; if one exists, its paths take precedence. Use `./Test/file.txt` to explicitly target or create a same-named subdirectory. Without such a subdirectory, `Test` alone refers to the workspace root and cannot be read as a file or deleted.
 
@@ -101,11 +101,12 @@ File paths are relative to that directory. To read a file outside it, pass its e
 minagent -p "Summarize what src/ does"
 git diff | minagent -p "Review this change" --stdin --plan
 minagent -p "Fix the failing test" --json
+minagent -p "Make every test in tests/ pass" --persistent --yolo
 ```
 
 The answer goes to stdout and the progress to stderr. `--json` prints one object instead: `ok`, `answer`, `error`, `model`, `sessionId`, `promptTokens`, `completionTokens`, and `durationMs`. `--stdin` adds the piped text to the request; `@` names and image paths in it are not attached. The exit code is 0 for an answer, 1 for a failure (including a failed `VERIFY_COMMAND`), 2 for wrong arguments, and 130 after `Ctrl+C`.
 
-Nobody can answer approval questions, so whatever would ask is refused and the model is told: with `TERMINAL_MODE=ask` no command runs, and with `EDIT_MODE=ask` no file changes. The conversation is saved, so `/resume` can continue it later.
+Nobody can answer approval questions, so whatever would ask is refused and the model is told: with `TERMINAL_MODE=ask` no command runs, and with `EDIT_MODE=ask` no file changes. `--yolo` allows everything instead. `--persistent` treats the request as a [goal](#persistent-goals) and exits with 1 unless it is completed. The conversation is saved, so `/resume` can continue it later.
 
 ## Conversation and streaming
 
@@ -150,7 +151,8 @@ Type `/` to open command autocomplete. Use ↑/↓ to choose a command and Enter
 - `/model [id|number]` (or `/models`): without an argument, show the current model and the endpoint's model list (`/models`). With an id or list number, use that model for the rest of the MinAgent session; it is not written to `.env`.
 - `/skills`: show whether skills are enabled, the loaded skills with their directories, the searched directories, and skill loading warnings.
 - `/mcp`: show whether MCP is enabled, each configured server with its transport and status (connected, failed with the error, or skipped at the tool limit), its tools, which tools were allowed with "always", and remaining warnings.
-- `/mode [build|plan]`: show or change the mode; `Tab` (or `Shift+Tab`) at the prompt switches between them, and the prompt always starts with a ` BUILD ` or ` PLAN ` badge. In `build` mode (the default) the model has every configured tool, skill, and MCP server. In `plan` mode it can only read, list, and search the workspace, keep its task list, and use `read_plan` and `write_plan`, which read and write Markdown plans in the workspace folder `plans/` (a plain file name such as `auth-refactor.md`; no subfolders). Editing, writing, deleting, `run_terminal`, skills, and MCP tools are removed from the request and blocked if called; AGENTS.md and the rest of the system prompt stay. Plan writes follow `EDIT_MODE` and are covered by `/undo`. `Tab` is ignored while a request runs. The model is told about a switch with your next message; `/mode edit` still works as an alias of `build`.
+- `/persistent [goal]`: work on a goal until it is met, or resume the last unfinished one. See [Persistent goals](#persistent-goals).
+- `/mode [build|plan|yolo]`: show or change the mode; `Tab` (or `Shift+Tab`) at the prompt switches between them, and the prompt always starts with a ` BUILD ` or ` PLAN ` badge. In `build` mode (the default) the model has every configured tool, skill, and MCP server. In `plan` mode it can only read, list, and search the workspace, keep its task list, and use `read_plan` and `write_plan`, which read and write Markdown plans in the workspace folder `plans/` (a plain file name such as `auth-refactor.md`; no subfolders). Editing, writing, deleting, `run_terminal`, skills, and MCP tools are removed from the request and blocked if called; AGENTS.md and the rest of the system prompt stay. Plan writes follow `EDIT_MODE` and are covered by `/undo`. `Tab` is ignored while a request runs. The model is told about a switch with your next message; `/mode edit` still works as an alias of `build`.
 - `/think [on|off|auto]`: show the thinking mode and sampling values, or change the thinking mode for this session. `off` makes Qwen3-style models answer without a reasoning phase, which is much faster for simple requests.
 - `/verify [command|off]`: show the verification command, set one for this session (it is not written to `.env`), or turn it off. See [Verification](#verification).
 - `/todos`: show the model's task list. See [Task list](#task-list).
@@ -160,6 +162,20 @@ Type `/` to open command autocomplete. Use ↑/↓ to choose a command and Enter
 - `/exit` or `/quit`: close MinAgent.
 
 Compaction also runs automatically once the context passes 85% of the window. It never interrupts an action: it waits for the running response or tools to finish, then runs before the next model request or, after the final answer, before your next message. If the latest tool results alone do not fit, they are shortened with a note so the model can request smaller parts. The summary preserves file paths, decisions, unresolved work, user preferences, and verification state. It reduces conversation history; the system prompt, workspace guidance, inventory, and tool schemas remain. `/compact` reports both history and total context before and after, and `/context` shows the fixed prompt and tool-schema estimates.
+
+## YOLO mode
+
+`/mode yolo` (or starting with `--yolo`) is build mode without questions: commands, file changes, MCP calls, skills, and `read_file` outside the workspace run at once. The prompt shows a red ` YOLO ` badge. `Tab` leaves it but never enters it, and it is not saved between runs.
+
+There is no list of forbidden commands: such a list is easy to get around, so it would only look safe. Commands run with your account's permissions and can change or delete anything you can; `/undo` does not cover them. Use it in a project under version control, preferably in a container or virtual machine. `TERMINAL_MODE=off` still removes the terminal, and file tools still cannot change anything outside the workspace.
+
+## Persistent goals
+
+`/persistent <goal>` keeps the model working until the goal is met, without a new message after each answer. State the result and how to check it: `/persistent Every test in tests/ passes with node --test`. `VERIFY_COMMAND` makes the check independent of the model's opinion: while it fails, the goal is not accepted as completed.
+
+The model ends its answer with `GOAL COMPLETED` or `GOAL BLOCKED: reason`. The first completion claim is answered with a request to check the result; only a second one in a row ends the run. It also ends when you press `Esc`, when every tool call of a response is denied, after three answers in a row without tool calls, or after `PERSISTENT_MAX_TURNS` answers (default 50, at most 1000). `/persistent` without a goal resumes the last unfinished one.
+
+Approvals still apply, so an open question waits for you; combine it with YOLO mode to leave it unattended. One `/undo` reverts the file changes of the whole run.
 
 ## Activity line
 
@@ -268,6 +284,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/i18n.mjs`: interface texts in English and Spanish (`UI_LANGUAGE`).
 - `src/openai.mjs`: OpenAI-compatible SSE client, one-hour timeout, tool-call reassembly, and reasoning deltas.
 - `src/cli.mjs`: command-line options.
+- `src/persistent.mjs`: the loop behind `/persistent`.
 - `src/config.mjs`: `.env` loading and configuration validation.
 - `src/workspace.mjs`: workspace boundaries, file operations, and text search.
 - `src/sessions.mjs`: saved conversations for `/resume`.

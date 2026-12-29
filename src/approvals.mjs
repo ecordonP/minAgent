@@ -6,8 +6,9 @@ import { approvalPreview } from "./secrets.mjs";
 // User approvals for file changes (EDIT_MODE=ask) and MCP calls, plus the "always" choices that last until exit.
 // getTerminal() returns the readline interface used to ask; terminalCommands is the set of command texts that
 // terminal-command.mjs may run without asking again.
+// isYolo() says whether YOLO mode is on: then nothing asks.
 // skillsMode and mcpMode (SKILLS_MODE, MCP_MODE) are auto (no question) or ask.
-export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "auto", skillsMode = "auto", mcpMode = "ask" }) {
+export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "auto", skillsMode = "auto", mcpMode = "ask", isYolo = () => false }) {
 	const { print, uiPrint, uiText, formatDiffLines } = ui;
 	let currentEditMode = editMode;
 	const approvedMcpTools = new Set();
@@ -65,7 +66,7 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 
 	// Returns null when the MCP call may run, or the denial text for the model.
 	async function approveMcpCall(name, toolLabel, args) {
-		if (mcpMode === "auto") return null;
+		if (mcpMode === "auto" || isYolo()) return null;
 		if (approvedMcpTools.has(name)) {
 			uiPrint(uiText(t("approve.mcpAllowed", { tool: toolLabel }), "muted"));
 			return null;
@@ -82,10 +83,10 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 		return null;
 	}
 
-	// Asks before read_file opens a file outside the workspace, in every mode: file contents could tell the model to
+	// Asks before read_file opens a file outside the workspace, in every mode but YOLO: file contents could tell the model to
 	// read private files. Returns null when the read may run, or the denial text for the model.
 	async function approveOutsideRead(path) {
-		if (approvedOutsideFiles.has(path)) return null;
+		if (isYolo() || approvedOutsideFiles.has(path)) return null;
 		const terminal = requireTerminal("outside file");
 		print("");
 		uiPrint(`${uiText(t("approve.outsideRequested"), "warning", true)} ${uiText(JSON.stringify(path), "pale")}`);
@@ -98,7 +99,7 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 	// SKILLS_MODE=ask: asks before skill instructions or a skill resource enter the context. Returns null when the
 	// call may run, or the denial text for the model.
 	async function approveSkillCall(name, args) {
-		if (skillsMode !== "ask") return null;
+		if (skillsMode !== "ask" || isYolo()) return null;
 		const skill = String(args?.name ?? "");
 		if (approvedSkills.has(skill)) {
 			uiPrint(uiText(t("approve.skillAllowed", { skill: approvalPreview(skill, 200) }), "muted"));
@@ -117,7 +118,7 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 
 	return {
 		get editMode() {
-			return currentEditMode;
+			return isYolo() ? "auto" : currentEditMode;
 		},
 		requestChange,
 		approveMcpCall,

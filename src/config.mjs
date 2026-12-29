@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { realpath } from "node:fs/promises";
+import { PERSISTENT_MAX_TURNS } from "./persistent.mjs";
 
 // Variables that came only from the MinAgent .env, such as OPENAI_API_KEY; see childEnvironment().
 const envFileNames = new Set();
@@ -77,6 +78,13 @@ export function compactionBudgets(contextWindow) {
 export function parseToolRoundLimit(value) {
 	const limit = parsePositiveInteger(value, "MAX_TOOL_ROUNDS", 32);
 	if (limit > 500) throw new Error("MAX_TOOL_ROUNDS must be at most 500.");
+	return limit;
+}
+
+// PERSISTENT_MAX_TURNS: answers per /persistent goal before MinAgent stops.
+export function parsePersistentTurnLimit(value) {
+	const limit = parsePositiveInteger(value, "PERSISTENT_MAX_TURNS", PERSISTENT_MAX_TURNS);
+	if (limit > 1000) throw new Error("PERSISTENT_MAX_TURNS must be at most 1000.");
 	return limit;
 }
 
@@ -230,6 +238,7 @@ export async function loadConfiguration({ appDirectory, cwd = process.cwd(), env
 		skillsMode: parseFeatureMode(env, "SKILLS_MODE", "SKILLS_ENABLED", "auto"),
 		showReasoning: parseBooleanSetting(env.OPENAI_SHOW_REASONING, "OPENAI_SHOW_REASONING", false),
 		mcpMode: parseFeatureMode(env, "MCP_MODE", "MCP_ENABLED", "ask"),
+		persistentMaxTurns: parsePersistentTurnLimit(env.PERSISTENT_MAX_TURNS),
 		maxToolRounds: parseToolRoundLimit(env.MAX_TOOL_ROUNDS),
 		sampling: parseSamplingSettings(env),
 		thinkingMode: parseThinkingMode(env.OPENAI_THINKING),

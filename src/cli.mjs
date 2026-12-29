@@ -1,13 +1,15 @@
 import { parseArgs } from "node:util";
 
-export const USAGE = `Usage: minagent [--plan]
-       minagent -p "request" [--plan] [--stdin] [--json]
+export const USAGE = `Usage: minagent [--plan | --yolo]
+       minagent -p "request" [--plan | --yolo] [--persistent] [--stdin] [--json]
 
   -p, --print   Run one request without the interactive terminal and print the answer to stdout; progress goes to
-                stderr. Anything that would ask for approval is refused.
+                stderr. Anything that would ask for approval is refused, except with --yolo.
   --stdin       Add the text piped to stdin to the request (or use it as the request).
   --json        Print a JSON object instead of the answer text.
   --plan        Start in plan mode.
+  --yolo        Start in YOLO mode: nothing asks for approval.
+  --persistent  With -p, treat the request as a goal and keep working until it is met.
   -h, --help    Show this help.
 
 Exit codes with -p: 0 answered, 1 failed, 2 wrong arguments, 130 stopped with Ctrl+C.`;
@@ -22,13 +24,16 @@ export function parseCommandLine(argv) {
 			stdin: { type: "boolean", default: false },
 			json: { type: "boolean", default: false },
 			plan: { type: "boolean", default: false },
+			yolo: { type: "boolean", default: false },
+			persistent: { type: "boolean", default: false },
 			help: { type: "boolean", short: "h", default: false },
 		},
 	});
 	const request = positionals.join(" ").trim();
 	if (!values.print && !values.help) {
-		if (request || values.stdin || values.json) throw new Error("A request, --stdin, and --json need -p.");
+		if (request || values.stdin || values.json || values.persistent) throw new Error("A request, --stdin, --json, and --persistent need -p.");
 	}
+	if (values.plan && (values.yolo || values.persistent)) throw new Error("--plan cannot be combined with --yolo or --persistent.");
 	if (values.print && !request && !values.stdin) throw new Error("-p needs a request, or --stdin to read it from standard input.");
 	return { ...values, request };
 }

@@ -32,6 +32,7 @@ import { BUILTIN_TOOLS, RUN_TERMINAL_TOOL, createToolRunner, planFilePath, tools
 import { buildBaseSystemPrompt, composeSystemPrompt } from "./system-prompt.mjs";
 import { createConversation } from "./conversation.mjs";
 import { createTodoList, formatTodos } from "./todos.mjs";
+import { GOAL_INSTRUCTIONS, runPersistentGoal } from "./persistent.mjs";
 import { runVerification } from "./verification.mjs";
 import { setLanguage, t } from "./i18n.mjs";
 import { homedir } from "node:os";
@@ -73,6 +74,9 @@ let terminalCommandShell;
 let skillsMode;
 let mcpMode;
 let maxToolRounds;
+let persistentMaxTurns;
+// The latest /persistent goal while it is unfinished, so /persistent alone can resume it.
+let unfinishedGoal = "";
 let sampling;
 let thinkingMode;
 // Command run after a final answer in a turn that changed files ("" disables it); set by VERIFY_COMMAND or /verify.
@@ -80,16 +84,19 @@ let verifyCommand = "";
 let verifyRetries;
 // Set when a file tool changed the workspace in the current turn; verification runs only then.
 let turnChangedFiles = false;
+// Tool calls that ran in the current turn; /persistent uses it to notice a stalled goal.
+let turnToolCalls = 0;
 // Outcome text of the latest failed verification in the current turn, cleared when a later one passes.
 let verificationFailure = null;
 const todoList = createTodoList();
 // Task list text in the system prompt; synced only at turn start and on compaction so the prompt, and llama.cpp's
 // prompt cache, stay stable between rounds. Within a turn the model sees the list in its update_todos results.
 let todoPromptText = "";
-// "build" allows every configured tool; "plan" offers only the read-only and plan tools (tools.mjs). Tab or /mode switches.
-let agentMode = commandLine.plan ? "plan" : "build";
+// "build" allows every configured tool; "plan" offers only the read-only and plan tools (tools.mjs); "yolo" is build
+// without approval questions. Tab switches between build and plan, so YOLO is only reached with /mode yolo or --yolo.
+let agentMode = commandLine.plan ? "plan" : commandLine.yolo ? "yolo" : "build";
 // The mode the model was last told about; a switch is announced with the next user message, so toggling back is silent.
-let modeSeenByModel = agentMode;
+let modeSeenByModel = modelMode();
 // Plans saved with write_plan since the model was last told about them; named in the note when build mode returns.
 const plansWrittenInPlanMode = new Set();
 // True while an approval question waits for an answer; Esc is ignored then, because n rejects the call.
@@ -160,6 +167,11 @@ const FILE_CHANGE_TOOLS = new Set(["write_file", "edit_file", "delete_file", "de
 // Tool schemas sent to the model: the built-in ones, then run_terminal, skills, and MCP tools added at startup.
 const tools = [...BUILTIN_TOOLS];
 
+// The mode as the model sees it: YOLO changes the approvals, not the tools.
+function modelMode() {
+	return agentMode === "plan" ? "plan" : "build";
+}
+
 function activeTools() {
 	return toolsForMode(tools, agentMode);
 }
@@ -187,6 +199,7 @@ async function initializeConfiguration() {
 		skillsMode,
 		mcpMode,
 		maxToolRounds,
+		persistentMaxTurns,
 		sampling,
 		thinkingMode,
 		verifyCommand,
@@ -212,7 +225,7 @@ async function initializeConfiguration() {
 	currentSession = sessionStore.create();
 	checkpoints = createCheckpointStore({ workspaceAccess });
 	readTracker = createReadTracker({ workspaceAccess });
-	approvals = createApprovals({ ui, workspaceAccess, getTerminal: () => (interactiveTerminal ? approvalTerminal : null), editMode: config.editMode, skillsMode, mcpMode });
+	approvals = createApprovals({ ui, workspaceAccess, getTerminal: () => (interactiveTerminal ? approvalTerminal : null), editMode: config.editMode, skillsMode, mcpMode, isYolo: () => agentMode === "yolo" });
 	toolRunner = createToolRunner({
 		workspaceAccess,
 		checkpoints,
@@ -282,26 +295,36 @@ async function prepareUserMessage(input, selectedFileReferences = []) {
 		else uiPrint(`${uiText(t("attach.failed"), "error")} ${uiText(event.path, "pale")} ${uiText(event.message, "muted")}`);
 	}
 	const message = prepared.message;
-	if (agentMode !== modeSeenByModel) {
+	if (modelMode() !== modeSeenByModel) {
 		pendingModelNotes.push(agentMode === "plan"
 			? "The user switched to plan mode: only read tools and the plan tools are available; investigate and propose a plan."
 			: "The user switched to build mode: every configured tool is available again.");
-		if (agentMode === "build" && plansWrittenInPlanMode.size > 0) {
+		if (agentMode !== "plan" && plansWrittenInPlanMode.size > 0) {
 			pendingModelNotes.push(`Plans written in plan mode: ${[...plansWrittenInPlanMode].join(", ")}. If the user asks to carry out the plan, read it with read_file first and follow it.`);
 			plansWrittenInPlanMode.clear();
 		}
-		modeSeenByModel = agentMode;
+		modeSeenByModel = modelMode();
 	}
-	if (pendingModelNotes.length > 0) {
-		const note = pendingModelNotes.splice(0).map((text) => `[MinAgent note: ${text}]`).join("\n");
+	const note = takePendingNotes();
+	if (note) {
 		if (typeof message.content === "string") message.content = `${note}\n\n${message.content}`;
 		else message.content = [{ type: "text", text: note }, ...message.content];
 	}
 	return { message };
 }
+
+function takePendingNotes() {
+	return pendingModelNotes.splice(0).map((text) => `[MinAgent note: ${text}]`).join("\n");
+}
+
+// YOLO answers for ask; TERMINAL_MODE=off still means no terminal.
+function effectiveTerminalMode() {
+	return agentMode === "yolo" && terminalMode === "ask" ? "auto" : terminalMode;
+}
+
 function runTerminalCommand(args) {
 	return executeTerminalCommand(args, {
-		terminalMode, terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
+		terminalMode: effectiveTerminalMode(), terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
 		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal,
 	});
 }
@@ -319,8 +342,9 @@ function executeTrackedTool(name, args) {
 
 
 function terminalModeLabel() {
-	if (terminalMode === "auto") return t("terminal.auto");
-	if (terminalMode === "ask") return t("terminal.ask");
+	const mode = effectiveTerminalMode();
+	if (mode === "auto") return t("terminal.auto");
+	if (mode === "ask") return t("terminal.ask");
 	return t("terminal.off");
 }
 
@@ -329,6 +353,7 @@ function editApprovalLabel() {
 }
 
 function modeLabel() {
+	if (agentMode === "yolo") return t("mode.yolo");
 	return agentMode === "plan" ? t("mode.plan") : t("mode.build", { approval: editApprovalLabel() });
 }
 
@@ -344,13 +369,13 @@ function setAgentMode(argument) {
 	print("");
 	// "edit" is the earlier name of build mode.
 	const mode = requested === "edit" ? "build" : requested;
-	if (mode && !["build", "plan"].includes(mode)) {
+	if (mode && !["build", "plan", "yolo"].includes(mode)) {
 		uiPrint(uiText(t("mode.usage"), "warning"));
 		return;
 	}
 	if (mode) applyAgentMode(mode);
 	uiPrint(`${uiText(t("mode.title"), "magenta", true)} ${uiText(modeLabel(), "pale")}`);
-	uiPrint(uiText(t(agentMode === "plan" ? "mode.planHelp" : "mode.buildHelp"), "muted"));
+	uiPrint(uiText(t(`mode.${agentMode}Help`), agentMode === "yolo" ? "warning" : "muted"));
 }
 
 function contextUsage() {
@@ -469,6 +494,11 @@ const slashCommands = [
 		name: "mode",
 		descriptionKey: "command.mode",
 		run: (argument) => setAgentMode(argument),
+	},
+	{
+		name: "persistent",
+		descriptionKey: "command.persistent",
+		run: (argument) => pursueGoal(argument),
 	},
 	{
 		name: "think",
@@ -1028,7 +1058,8 @@ async function startNewConversation() {
 	todoList.clear();
 	todoPromptText = "";
 	// The new conversation's system prompt already states the mode.
-	modeSeenByModel = agentMode;
+	modeSeenByModel = modelMode();
+	unfinishedGoal = "";
 	plansWrittenInPlanMode.clear();
 	await refreshWorkspaceSnapshot();
 	stdout.write("\u001b[2J\u001b[H");
@@ -1262,6 +1293,7 @@ async function verifyTurnChanges(signal) {
 
 async function requestAssistantTurn(signal) {
 	turnChangedFiles = false;
+	turnToolCalls = 0;
 	verificationFailure = null;
 	const answer = await runAgentTurn({
 		messages,
@@ -1287,6 +1319,7 @@ async function requestAssistantTurn(signal) {
 			if (missing) throw new Error(missing);
 			const result = await executeTrackedTool(name, args);
 			if (result?.repeatedRead) return result;
+			turnToolCalls += 1;
 			sessionMetrics.recordToolSuccess(name);
 			const denied = typeof result === "string" && /^(?:Permission denied by the user|The user rejected)/.test(result);
 			if (FILE_CHANGE_TOOLS.has(name) && !denied) {
@@ -1323,29 +1356,65 @@ function readCommandLine() {
 }
 
 // Runs one user turn with its checkpoint group. extraText is added to the message as is, without looking for
-// attachments in it. Resolves the answer, or undefined when the user stopped it.
-async function runUserTurn(input, { fileReferences = [], extraText = "" } = {}) {
+// attachments in it. With persistent, input is a goal and the turn lasts until it ends (persistent.mjs).
+// Resolves { answer, goal }, where goal is the runPersistentGoal() result or null, or undefined when the user stopped it.
+async function runUserTurn(input, { fileReferences = [], extraText = "", persistent = false } = {}) {
 	const { message } = await prepareUserMessage(input, fileReferences);
-	if (extraText) {
-		if (typeof message.content === "string") message.content = [message.content, extraText].filter(Boolean).join("\n\n");
-		else message.content.push({ type: "text", text: extraText });
+	for (const text of [extraText, persistent ? GOAL_INSTRUCTIONS : ""].filter(Boolean)) {
+		if (typeof message.content === "string") message.content = [message.content, text].filter(Boolean).join("\n\n");
+		else message.content.push({ type: "text", text });
 	}
-	conversation.startTurn(message);
+	const runTurn = async (turnMessage, signal) => {
+		conversation.startTurn(turnMessage);
+		const answer = await requestAssistantTurn(signal);
+		return { answer, toolCalls: turnToolCalls, verificationFailed: Boolean(verificationFailure) };
+	};
 	changeView.beginTurn();
 	checkpoints.beginTurn(input);
 	try {
 		return await runInterruptibleModelOperation(
 			async (signal) => {
-				const answer = await requestAssistantTurn(signal);
+				const goal = persistent ? await runPersistentGoal({
+					goal: [input, extraText].filter(Boolean).join("\n\n"),
+					signal,
+					maxTurns: persistentMaxTurns,
+					async onTurn({ turn, maxTurns }) {
+						if (turn > 1) await saveCurrentSession();
+						uiPrint(uiText(t("persistent.turn", { turn, max: maxTurns }), "magenta", true));
+					},
+					runTurn: (note) => runTurn(note ? { role: "user", content: [takePendingNotes(), note].filter(Boolean).join("\n\n") } : message, signal),
+				}) : null;
+				const { answer } = goal ?? await runTurn(message, signal);
 				if (signal.aborted) return undefined;
 				if (!commandLine.print) await compactAutomaticallyIfNeeded(signal, { turnFinished: true });
-				return answer;
+				return { answer, goal };
 			},
 			() => uiPrint(uiText(t("turn.stopped"), "warning")),
 		);
 	} finally {
 		checkpoints.endTurn();
 	}
+}
+
+// /persistent: works on a goal until it is met, blocked, or stopped; approvals apply as in any turn.
+async function pursueGoal(argument) {
+	const goal = argument || unfinishedGoal;
+	if (!goal || agentMode === "plan") {
+		uiPrint(uiText(t(goal ? "persistent.planMode" : "persistent.usage"), "warning"));
+		return;
+	}
+	unfinishedGoal = goal;
+	try {
+		const result = (await runUserTurn(goal, { persistent: true }))?.goal ?? { status: "stopped" };
+		if (result.status === "completed") unfinishedGoal = "";
+		uiPrint(uiText(goalOutcome(result), result.status === "completed" ? "added" : "warning", true));
+	} finally {
+		await saveCurrentSession();
+	}
+}
+
+function goalOutcome({ status, turns, reason }) {
+	return t(`persistent.${status}`, { turns, reason: reason || "?" });
 }
 
 // -p: one request without a prompt. There is no terminal to ask, so approvals fail and the model is told.
@@ -1359,9 +1428,11 @@ async function runHeadless() {
 	try {
 		const extraText = commandLine.stdin ? (await readAll(stdin)).trim() : "";
 		if (!commandLine.request && !extraText) throw new Error("Standard input was empty; there is no request to run.");
-		answer = await runUserTurn(commandLine.request, { extraText });
-		stopped = answer === undefined;
+		const outcome = await runUserTurn(commandLine.request, { extraText, persistent: commandLine.persistent });
+		stopped = outcome === undefined;
+		answer = outcome?.answer;
 		if (stopped) failure = "Stopped by the user.";
+		else if (outcome.goal && outcome.goal.status !== "completed") failure = goalOutcome(outcome.goal);
 		else if (!answer) failure = "The turn ended without an answer.";
 		else if (verificationFailure) failure = `The verification command ${verificationFailure}.`;
 	} catch (error) {
@@ -1441,7 +1512,7 @@ async function main() {
 		const promptVisibleLength = () => terminalTextWidth(promptBadge()) + 1 + terminalTextWidth(promptLabel);
 		const promptText = () => {
 			if (!useColor) return `[${promptBadge().trim()}] ${promptLabel}`;
-			const [red, green, blue] = UI_COLORS[agentMode === "plan" ? "warning" : "added"];
+			const [red, green, blue] = UI_COLORS[{ plan: "warning", yolo: "error" }[agentMode] ?? "added"];
 			const [textRed, textGreen, textBlue] = UI_COLORS.assistantBackground;
 			const badge = `\u0001\u001b[1;48;2;${red};${green};${blue};38;2;${textRed};${textGreen};${textBlue}m\u0002${promptBadge()}\u0001\u001b[0m\u0002`;
 			return `${badge} \u0001\u001b[38;2;31;226;220m\u0002${promptLabel.trimEnd()}\u0001\u001b[0m\u0002 `;

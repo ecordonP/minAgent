@@ -15,7 +15,8 @@ MinAgent/
 ├── minagent.cmd / .ps1     # Windows launchers
 ├── src/
 │   ├── minagent.mjs        # Entry point: TUI, slash commands, tool dispatch
-│   ├── cli.mjs             # Command-line options (-p, --json, --stdin, --plan)
+│   ├── cli.mjs             # Command-line options (-p, --json, --stdin, --plan, --yolo, --persistent)
+│   ├── persistent.mjs      # runPersistentGoal(): continue a goal until completed, blocked, or stopped
 │   ├── ui.mjs              # Terminal presentation: colors, bubbles, panels, tool headers, diffs, autocomplete panel
 │   ├── change-view.mjs     # Ctrl+O change view and tool-result display
 │   ├── approvals.mjs       # Edit (EDIT_MODE=ask) and MCP approvals, "always" choices
@@ -93,6 +94,8 @@ MinAgent/
 - Input history: `createInterface({ history, historySize, removeHistoryDuplicates })` loads `.minagent/history/<workspaceKey>.json` (`input-history.mjs`); the readline `history` event saves it, first dropping the newest entry when `promptActive` is false (approval answers). Entries keep readline's own multiline format.
 - Plan handoff: successful `write_plan` calls are recorded in `plansWrittenInPlanMode`; the switch-to-build note in `prepareUserMessage()` names them, then the set is cleared (also by `/new`).
 - Headless (`-p`): the module-level `stdout` in `minagent.mjs` is stderr, so all interface output goes there; only `writeHeadlessResult()` writes to `processStdout`. `runHeadless()` and the prompt loop share `runUserTurn()`. `interactiveTerminal` stays undefined, so every approval throws and becomes a tool error.
+- YOLO: `agentMode` `yolo` offers the build tools (`modelMode()` hides it from the model) and `isYolo` in `createApprovals()` plus `effectiveTerminalMode()` skip every question. `Tab` never enters it.
+- Persistent goals: `runUserTurn(goal, { persistent: true })` loops `requestAssistantTurn()` through `runPersistentGoal()`, one `conversation.startTurn()` per answer (so earlier results can be pruned) inside one checkpoint group. The goal is repeated in every note because compaction may drop the first message.
 - Slash commands live in one registry, `slashCommands`: `{ name, aliases?, description, run(argument, input) }`. `run` may return `{ exit: true }` or `{ newConversation: true }`. Autocomplete, the `/` menu, and dispatch in `main()` all read it; add a command only there. `/name` with an unknown name prints a warning; `/path/like/this` is sent to the model.
 
 ## Configuration
@@ -116,6 +119,7 @@ MinAgent/
 | `SKILLS_MODE` | `auto`, `ask` (approve each skill load), or `off`; searches `skills/` and `.agents/skills/` in the install directory and the workspace, then `~/.agents/skills` (first name wins, 24 skills max). Legacy `SKILLS_ENABLED=on` means `auto` | `off` |
 | `MCP_MODE` | `auto`, `ask` (approve each call), or `off`. Legacy `MCP_ENABLED=on` means `ask` (`parseFeatureMode()`) | `off` |
 | `MAX_TOOL_ROUNDS` | Tool rounds per turn before a tool-free summary (1-500) | `32` |
+| `PERSISTENT_MAX_TURNS` | Answers per `/persistent` goal (1-1000) | `50` |
 | `VERIFY_COMMAND` | Command run in the workspace after an answer in a turn that changed files; no approval, even with `TERMINAL_MODE=off`; 300 s timeout | empty (off) |
 | `VERIFY_RETRIES` | Failed verifications per turn sent back to the model (0-10) | `2` |
 | `UI_LANGUAGE` | `en` or `es`: language of the interface (not of what the model reads) | `en` |
@@ -136,7 +140,8 @@ MinAgent/
 | `/model [id\|number]`, `/models` | Show the current model and the endpoint's `/models` list, or switch model for this process |
 | `/skills` | Loaded skills, searched directories, and skill warnings (or how to enable skills) |
 | `/mcp` | MCP servers with transport, status and error, their tools, "always" approvals, and warnings |
-| `/mode [build\|plan]` | Build offers every configured tool; plan only reads the workspace and reads/writes `plans/*.md`. `Tab` toggles |
+| `/persistent [goal]` | Work on a goal until it is met, or resume the last unfinished one |
+| `/mode [build\|plan\|yolo]` | YOLO is build without approval questions. Build offers every configured tool; plan only reads the workspace and reads/writes `plans/*.md`. `Tab` toggles |
 | `/think [on\|off\|auto]` | Show or change the thinking mode; also shows sampling values |
 | `/verify [command\|off]` | Show, set for this process, or disable the verification command |
 | `/todos` | Show the model's task list |
@@ -155,7 +160,7 @@ Before `write_file`, `edit_file`, or `delete_file` runs, the target's current by
 
 ### Approvals
 
-`read_file` outside the workspace always asks (`approveOutsideRead()`, called by `dispatchTool()`); `a` allows that file until exit. In `TERMINAL_MODE=ask`, answering `a` allows that exact command text until exit; for MCP, `a` allows every call to that tool until exit.
+`read_file` outside the workspace always asks, except in YOLO mode (`approveOutsideRead()`, called by `dispatchTool()`); `a` allows that file until exit. In `TERMINAL_MODE=ask`, answering `a` allows that exact command text until exit; for MCP, `a` allows every call to that tool until exit.
 
 ### Saved sessions
 

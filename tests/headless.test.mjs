@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCommandLine } from "../src/cli.mjs";
+import { goalClaim, runPersistentGoal } from "../src/persistent.mjs";
 
 const sourceDirectory = fileURLToPath(new URL("../src", import.meta.url));
 
@@ -67,6 +68,8 @@ test("command line: -p needs a request and unknown options are rejected", () => 
 	assert.throws(() => parseCommandLine(["-p"]), /needs a request/);
 	assert.throws(() => parseCommandLine(["fix it"]), /need -p/);
 	assert.throws(() => parseCommandLine(["--unknown"]), /unknown/i);
+	assert.throws(() => parseCommandLine(["-p", "x", "--plan", "--yolo"]), /cannot be combined/);
+	assert.throws(() => parseCommandLine(["--persistent"]), /need -p/);
 });
 
 test("-p runs tools and prints only the answer to stdout", async (t) => {
@@ -104,4 +107,57 @@ test("-p reports failures with exit code 1, also as JSON", async (t) => {
 	assert.match(JSON.parse(failedCheck.stdout).error, /verification command exited with code 3/);
 	assert.equal(noModel.exitCode, 1);
 	assert.match(JSON.parse(noModel.stdout).error, /OPENAI_MODEL/);
+});
+
+test("--yolo runs commands and outside reads without asking, but not with TERMINAL_MODE=off", async (t) => {
+	const outside = join(await mkdtemp(join(tmpdir(), "minagent-outside-test-")), "outside.txt");
+	t.after(() => rm(join(outside, ".."), { recursive: true, force: true }));
+	await writeFile(outside, "outside text");
+	const replies = [{ tool: "run_terminal", args: { command: "echo ran> ran.txt" } }, { tool: "read_file", args: { path: outside } }, { tool: "write_file", args: { path: "b.txt", content: "b" } }, { text: "Done." }];
+	const [yolo, off] = await Promise.all([
+		runMinAgent(t, ["-p", "go", "--yolo"], { replies, env: { EDIT_MODE: "ask" } }),
+		runMinAgent(t, ["-p", "go", "--yolo"], { replies, env: { TERMINAL_MODE: "off" } }),
+	]);
+	assert.equal(yolo.exitCode, 0, yolo.stderr);
+	assert.match(await readFile(join(yolo.workspace, "ran.txt"), "utf8"), /ran/);
+	assert.equal(yolo.requests[2].messages.at(-1).content, "outside text");
+	assert.equal(await readFile(join(yolo.workspace, "b.txt"), "utf8"), "b");
+	assert.ok(!off.requests[0].tools.some((tool) => tool.function.name === "run_terminal"));
+	await assert.rejects(readFile(join(off.workspace, "ran.txt")), { code: "ENOENT" });
+});
+
+test("--persistent continues until the goal is confirmed", async (t) => {
+	const run = await runMinAgent(t, ["-p", "create a.txt", "--persistent", "--json"], {
+		replies: [
+			{ text: "I will start." },
+			{ tool: "write_file", args: { path: "a.txt", content: "x" } },
+			{ text: "Written.\n\n**GOAL COMPLETED**" },
+			{ tool: "list_directory", args: {} },
+			{ text: "Checked.\nGOAL COMPLETED" },
+		],
+	});
+	assert.equal(run.exitCode, 0, run.stderr);
+	assert.equal(run.requests.length, 5);
+	assert.match(run.requests[0].messages.at(-1).content, /^create a\.txt\n\n\[MinAgent note: Persistent mode is on/);
+	assert.match(run.requests[1].messages.at(-1).content, /not finished yet.*Goal: create a\.txt$/s);
+	assert.match(run.requests[3].messages.at(-1).content, /Before finishing, check with tools/);
+	assert.match(JSON.parse(run.stdout).answer, /^Checked\./);
+});
+
+test("a persistent goal ends when blocked, stalled, out of turns, denied, or stopped", async () => {
+	assert.deepEqual(goalClaim("text\nGOAL BLOCKED: need a key"), { status: "blocked", reason: "need a key" });
+	assert.equal(goalClaim("The note says GOAL COMPLETED when done.\nNot yet."), null);
+	const run = (turns, options = {}) => {
+		const notes = [];
+		return runPersistentGoal({ goal: "g", runTurn: async (note) => { notes.push(note); return { toolCalls: 1, verificationFailed: false, ...turns[Math.min(notes.length, turns.length) - 1] }; }, ...options })
+			.then(({ status, turns: count }) => [status, count, notes]);
+	};
+	assert.deepEqual((await run([{ answer: "GOAL BLOCKED: x" }])).slice(0, 2), ["blocked", 1]);
+	assert.deepEqual((await run([{ answer: "hm", toolCalls: 0 }])).slice(0, 2), ["stalled", 3]);
+	assert.deepEqual((await run([{ answer: "hm" }], { maxTurns: 5 })).slice(0, 2), ["limit", 5]);
+	assert.deepEqual((await run([{ answer: "" }])).slice(0, 2), ["paused", 1]);
+	assert.deepEqual((await run([{ answer: "hm" }], { signal: AbortSignal.abort() })).slice(0, 2), ["stopped", 1]);
+	const [status, count, notes] = await run([{ answer: "GOAL COMPLETED", verificationFailed: true }, { answer: "GOAL COMPLETED" }, { answer: "wait" }, { answer: "GOAL COMPLETED" }]);
+	assert.deepEqual([status, count], ["completed", 5], "a failed check or a withdrawn claim needs a new confirmation");
+	assert.match(notes[1], /verification command still fails/);
 });
