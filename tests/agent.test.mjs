@@ -371,8 +371,8 @@ test("read tracker answers unchanged rereads with a short note", async (t) => {
 	assert.equal(await tracker.check({ path: "missing.txt" }), null);
 });
 
-test("MAX_TOOL_ROUNDS accepts 1 to 500 and defaults to 32", () => {
-	assert.equal(parseToolRoundLimit(undefined), 32);
+test("MAX_TOOL_ROUNDS accepts 1 to 500 and defaults to 50", () => {
+	assert.equal(parseToolRoundLimit(undefined), 50);
 	assert.equal(parseToolRoundLimit("80"), 80);
 	assert.throws(() => parseToolRoundLimit("0"), /positive integer/);
 	assert.throws(() => parseToolRoundLimit("501"), /at most 500/);

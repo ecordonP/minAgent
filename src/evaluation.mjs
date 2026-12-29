@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
+import { MAX_TOOL_ROUNDS, missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
 import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs";
 import { createCheckpointStore } from "./checkpoints.mjs";
 import { outsideReference } from "./command-scope.mjs";
@@ -14,7 +14,6 @@ import { runTerminalCommand } from "./terminal-command.mjs";
 import { createTodoList } from "./todos.mjs";
 import { createWorkspaceAccess } from "./workspace.mjs";
 
-const MAX_EVALUATION_ROUNDS = 32;
 const COMMAND_SHELL = process.platform === "win32" ? "cmd.exe" : "/bin/sh";
 const EVIDENCE_FAILURE = /^Error: .* was not changed: /;
 
@@ -108,7 +107,7 @@ export const evaluationTasks = [
 
 // Runs each task in a fresh temporary workspace through runAgentTurn() with the same tools, plan-mode guard, and
 // read evidence as the terminal agent. complete(messages, options) is the OpenAI client's complete().
-export async function evaluateModel({ complete, signal, tasks = evaluationTasks, maxToolRounds = MAX_EVALUATION_ROUNDS, onTaskDone = () => {} }) {
+export async function evaluateModel({ complete, signal, tasks = evaluationTasks, maxToolRounds = MAX_TOOL_ROUNDS, onTaskDone = () => {} }) {
 	const results = [];
 	for (const task of tasks) {
 		signal?.throwIfAborted();

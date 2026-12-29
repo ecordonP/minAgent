@@ -1,7 +1,7 @@
 import { t } from "./i18n.mjs";
 import { imageContentPart } from "./image.mjs";
 
-export const MAX_TOOL_ROUNDS = 32;
+export const MAX_TOOL_ROUNDS = 50;
 export const MAX_TOOL_CALLS_PER_RESPONSE = 16;
 export const MAX_VERIFY_RETRIES = 2;
 export const MAX_OUTPUT_LIMIT_RETRIES = 2;

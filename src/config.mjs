@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { realpath } from "node:fs/promises";
+import { MAX_TOOL_ROUNDS } from "./agent-turn.mjs";
 import { PERSISTENT_MAX_TURNS } from "./persistent.mjs";
 
 // Variables that came only from the MinAgent .env, such as OPENAI_API_KEY; see childEnvironment().
@@ -76,7 +77,7 @@ export function compactionBudgets(contextWindow) {
 }
 
 export function parseToolRoundLimit(value) {
-	const limit = parsePositiveInteger(value, "MAX_TOOL_ROUNDS", 32);
+	const limit = parsePositiveInteger(value, "MAX_TOOL_ROUNDS", MAX_TOOL_ROUNDS);
 	if (limit > 500) throw new Error("MAX_TOOL_ROUNDS must be at most 500.");
 	return limit;
 }
