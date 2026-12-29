@@ -15,6 +15,7 @@ MinAgent/
 ├── minagent.cmd / .ps1     # Windows launchers
 ├── src/
 │   ├── minagent.mjs        # Entry point: TUI, slash commands, tool dispatch
+│   ├── cli.mjs             # Command-line options (-p, --json, --stdin, --plan)
 │   ├── ui.mjs              # Terminal presentation: colors, bubbles, panels, tool headers, diffs, autocomplete panel
 │   ├── change-view.mjs     # Ctrl+O change view and tool-result display
 │   ├── approvals.mjs       # Edit (EDIT_MODE=ask) and MCP approvals, "always" choices
@@ -55,6 +56,7 @@ MinAgent/
 └── tests/
     ├── agent.test.mjs
     ├── core.test.mjs
+    ├── headless.test.mjs   # Runs a copy of the whole app with -p against a local fake endpoint
     └── mcp.test.mjs
 ```
 
@@ -90,6 +92,7 @@ MinAgent/
 - `Esc` aborts `activeModelOperationController` during any operation except while `approvalPending` (questions go through `approvalTerminal`). `run_terminal` and MCP calls (`getSignal` in `createToolRunner()`) receive its signal. A stopped `runShellCommand()` returns after `STOP_GRACE_MS` even if a background process holds its output (`outputLeftOpen`).
 - Input history: `createInterface({ history, historySize, removeHistoryDuplicates })` loads `.minagent/history/<workspaceKey>.json` (`input-history.mjs`); the readline `history` event saves it, first dropping the newest entry when `promptActive` is false (approval answers). Entries keep readline's own multiline format.
 - Plan handoff: successful `write_plan` calls are recorded in `plansWrittenInPlanMode`; the switch-to-build note in `prepareUserMessage()` names them, then the set is cleared (also by `/new`).
+- Headless (`-p`): the module-level `stdout` in `minagent.mjs` is stderr, so all interface output goes there; only `writeHeadlessResult()` writes to `processStdout`. `runHeadless()` and the prompt loop share `runUserTurn()`. `interactiveTerminal` stays undefined, so every approval throws and becomes a tool error.
 - Slash commands live in one registry, `slashCommands`: `{ name, aliases?, description, run(argument, input) }`. `run` may return `{ exit: true }` or `{ newConversation: true }`. Autocomplete, the `/` menu, and dispatch in `main()` all read it; add a command only there. `/name` with an unknown name prints a warning; `/path/like/this` is sent to the model.
 
 ## Configuration
@@ -226,7 +229,7 @@ C:\path\to\MinAgent\minagent.cmd
 node "C:\path\to\MinAgent\src\minagent.mjs"
 ```
 
-It requires an interactive terminal. Use `Tab` to switch between build and plan mode (the badge at the start of the prompt shows the current one), `Up`/`Down` for input history, `!command` to run a shell command yourself, `@` for file autocomplete, `/` for commands, `Ctrl+J` for a newline, `Esc` to stop a streaming response (a partial answer is kept) or a running command, MCP call, or verification, and `Ctrl+O` to open or close the change view (red/green diffs). Attachments: up to 8 files (10 MiB each, text excerpts up to 48 KiB) and 4 images per message.
+It requires an interactive terminal, except with `-p "request"`. Use `Tab` to switch between build and plan mode (the badge at the start of the prompt shows the current one), `Up`/`Down` for input history, `!command` to run a shell command yourself, `@` for file autocomplete, `/` for commands, `Ctrl+J` for a newline, `Esc` to stop a streaming response (a partial answer is kept) or a running command, MCP call, or verification, and `Ctrl+O` to open or close the change view (red/green diffs). Attachments: up to 8 files (10 MiB each, text excerpts up to 48 KiB) and 4 images per message.
 
 ## AGENTS.md Handling
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { createInterface } from "node:readline/promises";
-import { stdin, stdout } from "node:process";
+import { argv, stderr, stdin, stdout as processStdout } from "node:process";
+import { USAGE, parseCommandLine, readAll } from "./cli.mjs";
 import { connectMcpServers } from "./mcp.mjs";
 import { createSkillTools, discoverSkills, formatSkillContext } from "./skills.mjs";
 import { chooseContextWindow, loadConfiguration } from "./config.mjs";
@@ -41,6 +42,9 @@ const ESTIMATED_IMAGE_TOKENS = 4800;
 const BRACKETED_PASTE_ENABLE = "\u001b[?2004h";
 const BRACKETED_PASTE_DISABLE = "\u001b[?2004l";
 
+const commandLine = readCommandLine();
+// With -p the interface goes to stderr, so stdout carries only the answer.
+const stdout = commandLine.print ? stderr : processStdout;
 const appDirectory = dirname(fileURLToPath(import.meta.url));
 const sessionMetrics = createSessionMetrics();
 let applicationRoot;
@@ -83,7 +87,7 @@ const todoList = createTodoList();
 // prompt cache, stay stable between rounds. Within a turn the model sees the list in its update_todos results.
 let todoPromptText = "";
 // "build" allows every configured tool; "plan" offers only the read-only and plan tools (tools.mjs). Tab or /mode switches.
-let agentMode = "build";
+let agentMode = commandLine.plan ? "plan" : "build";
 // The mode the model was last told about; a switch is announced with the next user message, so toggling back is silent.
 let modeSeenByModel = agentMode;
 // Plans saved with write_plan since the model was last told about them; named in the note when build mode returns.
@@ -1306,6 +1310,80 @@ async function requestAssistantTurn(signal) {
 	return answer;
 }
 
+function readCommandLine() {
+	try {
+		const parsed = parseCommandLine(argv.slice(2));
+		if (!parsed.help) return parsed;
+		console.log(USAGE);
+		process.exit(0);
+	} catch (error) {
+		console.error(`${error.message}\n\n${USAGE}`);
+		process.exit(2);
+	}
+}
+
+// Runs one user turn with its checkpoint group. extraText is added to the message as is, without looking for
+// attachments in it. Resolves the answer, or undefined when the user stopped it.
+async function runUserTurn(input, { fileReferences = [], extraText = "" } = {}) {
+	const { message } = await prepareUserMessage(input, fileReferences);
+	if (extraText) {
+		if (typeof message.content === "string") message.content = [message.content, extraText].filter(Boolean).join("\n\n");
+		else message.content.push({ type: "text", text: extraText });
+	}
+	conversation.startTurn(message);
+	changeView.beginTurn();
+	checkpoints.beginTurn(input);
+	try {
+		return await runInterruptibleModelOperation(
+			async (signal) => {
+				const answer = await requestAssistantTurn(signal);
+				if (signal.aborted) return undefined;
+				if (!commandLine.print) await compactAutomaticallyIfNeeded(signal, { turnFinished: true });
+				return answer;
+			},
+			() => uiPrint(uiText(t("turn.stopped"), "warning")),
+		);
+	} finally {
+		checkpoints.endTurn();
+	}
+}
+
+// -p: one request without a prompt. There is no terminal to ask, so approvals fail and the model is told.
+async function runHeadless() {
+	const startedAt = performance.now();
+	const onInterrupt = () => activeModelOperationController?.abort();
+	process.on("SIGINT", onInterrupt);
+	let answer;
+	let failure = null;
+	let stopped = false;
+	try {
+		const extraText = commandLine.stdin ? (await readAll(stdin)).trim() : "";
+		if (!commandLine.request && !extraText) throw new Error("Standard input was empty; there is no request to run.");
+		answer = await runUserTurn(commandLine.request, { extraText });
+		stopped = answer === undefined;
+		if (stopped) failure = "Stopped by the user.";
+		else if (!answer) failure = "The turn ended without an answer.";
+		else if (verificationFailure) failure = `The verification command ${verificationFailure}.`;
+	} catch (error) {
+		failure = error instanceof Error ? error.message : String(error);
+	} finally {
+		process.removeListener("SIGINT", onInterrupt);
+	}
+	await saveCurrentSession();
+	const { promptTokens, completionTokens } = sessionMetrics.snapshot();
+	writeHeadlessResult({
+		ok: !failure, answer: answer ?? "", error: failure, model: modelLabel(), sessionId: currentSession.id,
+		promptTokens, completionTokens, durationMs: Math.round(performance.now() - startedAt),
+	});
+	process.exitCode = stopped ? 130 : failure ? 1 : 0;
+}
+
+function writeHeadlessResult(result) {
+	if (commandLine.json) processStdout.write(`${JSON.stringify(result)}\n`);
+	else if (result.answer) processStdout.write(`${safeTerminalText(result.answer)}\n`);
+	if (result.error) printError(result.error);
+}
+
 function assertInteractiveTerminal() {
 	if (!stdin.isTTY || !stdout.isTTY) {
 		throw new Error("MinAgent requires an interactive terminal.");
@@ -1314,13 +1392,17 @@ function assertInteractiveTerminal() {
 
 async function main() {
 	await initializeConfiguration();
-	assertInteractiveTerminal();
+	if (!commandLine.print) assertInteractiveTerminal();
 	try {
 		const featureWarnings = await initializeOptionalFeatures();
 		featureWarnings.push(...await reconcileContextWindow());
 		await refreshWorkspaceSnapshot();
 		printStartupPanel();
 		for (const warning of featureWarnings) uiPrint(`${uiText(t("main.featureSetup"), "warning", true)} ${uiText(warning, "muted")}`);
+		if (commandLine.print) {
+			await runHeadless();
+			return;
+		}
 		// Up/Down at the prompt recall earlier inputs, also from previous runs in this workspace.
 		const inputHistory = createInputHistory(join(applicationRoot, ".minagent", "history", `${workspaceKey(rootDirectory)}.json`));
 		const terminal = createInterface({
@@ -1534,21 +1616,7 @@ async function main() {
 					selectedFileReferences.clear();
 					clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
 					printUserBubble(input);
-					const preparedMessage = await prepareUserMessage(input, fileReferences);
-					conversation.startTurn(preparedMessage.message);
-					changeView.beginTurn();
-					checkpoints.beginTurn(input);
-					try {
-						await runInterruptibleModelOperation(
-							async (signal) => {
-								await requestAssistantTurn(signal);
-								if (!signal.aborted) await compactAutomaticallyIfNeeded(signal, { turnFinished: true });
-							},
-							() => uiPrint(uiText(t("turn.stopped"), "warning")),
-						);
-					} finally {
-						checkpoints.endTurn();
-					}
+					await runUserTurn(input, { fileReferences });
 				} catch (error) {
 					printError(error);
 				}
@@ -1570,6 +1638,7 @@ async function main() {
 try {
 	await main();
 } catch (error) {
-	printError(error);
+	if (commandLine.print) writeHeadlessResult({ ok: false, answer: "", error: error instanceof Error ? error.message : String(error) });
+	else printError(error);
 	process.exitCode = 1;
 }

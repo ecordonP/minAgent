@@ -93,6 +93,20 @@ The workspace is the directory where the command is launched. `list_directory`, 
 
 File paths are relative to that directory. To read a file outside it, pass its explicit absolute path or a relative path such as `../notes.txt` to `read_file`; outside directories cannot be listed and other file tools cannot change them. If MinAgent is started in `Test`, use `README.md` for `Test/README.md`. A redundant `Test/README.md` also resolves to the root file when there is no real `Test` subdirectory; if one exists, its paths take precedence. Use `./Test/file.txt` to explicitly target or create a same-named subdirectory. Without such a subdirectory, `Test` alone refers to the workspace root and cannot be read as a file or deleted.
 
+### Without the interactive terminal
+
+`-p` runs one request and exits, for scripts, CI, or another agent:
+
+```powershell
+minagent -p "Summarize what src/ does"
+git diff | minagent -p "Review this change" --stdin --plan
+minagent -p "Fix the failing test" --json
+```
+
+The answer goes to stdout and the progress to stderr. `--json` prints one object instead: `ok`, `answer`, `error`, `model`, `sessionId`, `promptTokens`, `completionTokens`, and `durationMs`. `--stdin` adds the piped text to the request; `@` names and image paths in it are not attached. The exit code is 0 for an answer, 1 for a failure (including a failed `VERIFY_COMMAND`), 2 for wrong arguments, and 130 after `Ctrl+C`.
+
+Nobody can answer approval questions, so whatever would ask is refused and the model is told: with `TERMINAL_MODE=ask` no command runs, and with `EDIT_MODE=ask` no file changes. The conversation is saved, so `/resume` can continue it later.
+
 ## Conversation and streaming
 
 The final answer streams into a shaded assistant response as tokens arrive. Press `Esc` while a model response or compaction summary is streaming to stop that request; MinAgent returns to the prompt so you can send a correction. `Esc` also stops a running `run_terminal` command, MCP call, or verification; while an approval question is open, answer `n` instead. A partial answer is kept in the conversation when available. Markdown headings, lists, code fences, links, inline formatting, and tables are rendered for the terminal. Tables are aligned to the terminal width and long cell contents wrap across lines.
@@ -253,6 +267,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/todos.mjs`: the `update_todos` tool and the session task list.
 - `src/i18n.mjs`: interface texts in English and Spanish (`UI_LANGUAGE`).
 - `src/openai.mjs`: OpenAI-compatible SSE client, one-hour timeout, tool-call reassembly, and reasoning deltas.
+- `src/cli.mjs`: command-line options.
 - `src/config.mjs`: `.env` loading and configuration validation.
 - `src/workspace.mjs`: workspace boundaries, file operations, and text search.
 - `src/sessions.mjs`: saved conversations for `/resume`.
