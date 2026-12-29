@@ -307,3 +307,60 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 	const status = await executeMcpTool(nameOf("stdio", "status"), {}, connections.toolLookup, false);
 	assert.match(status.toolText, /cancelled 1/);
 });
+
+test("MCP servers connect at the same time and register tools in configuration order", { timeout: 10_000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "minagent-mcp-test-"));
+	const initializing = new Map();
+	const deleted = [];
+	const server = createServer(async (request, response) => {
+		const name = request.url.slice(1);
+		if (request.method === "DELETE") {
+			deleted.push(name);
+			response.writeHead(204);
+			response.end();
+			return;
+		}
+		let body = "";
+		for await (const chunk of request) body += chunk;
+		const call = JSON.parse(body);
+		if (call.id === undefined) {
+			response.writeHead(202);
+			response.end();
+			return;
+		}
+		const answer = () => {
+			if (name === "broken") {
+				response.writeHead(500);
+				response.end("down");
+				return;
+			}
+			const count = name === "second" ? 32 : 1;
+			const result = call.method === "initialize"
+				? { protocolVersion: "2025-11-25", capabilities: {}, serverInfo: { name, version: "1" } }
+				: { tools: Array.from({ length: count }, (_, index) => ({ name: `${name}_${index}`, inputSchema: { type: "object", properties: {} } })) };
+			response.writeHead(200, { "Content-Type": "application/json", "Mcp-Session-Id": name });
+			response.end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }));
+		};
+		if (call.method !== "initialize") return answer();
+		// Nobody is answered until all four are waiting, so a serial start never finishes; then the last answers first.
+		initializing.set(name, answer);
+		if (initializing.size === 4) ["extra", "broken", "second", "first"].forEach((key, index) => setTimeout(initializing.get(key), index * 30));
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	t.after(async () => {
+		server.closeAllConnections();
+		await new Promise((resolve) => server.close(resolve));
+		await rm(root, { recursive: true, force: true });
+	});
+	const configPath = join(root, "mcp.json");
+	const url = (name) => ({ url: `http://127.0.0.1:${server.address().port}/${name}` });
+	await writeFile(configPath, JSON.stringify({ mcpServers: { first: url("first"), broken: url("broken"), second: url("second"), extra: url("extra") } }));
+	const connections = await connectMcpServers({ configPath, defaultCwd: root });
+	t.after(() => connections.close());
+	assert.deepEqual(connections.servers.map(({ name, status }) => [name, status]), [["first", "connected"], ["broken", "failed"], ["second", "connected"], ["extra", "skipped"]]);
+	const names = connections.toolDefinitions.map((tool) => tool.function.name);
+	assert.equal(names.length, 32);
+	assert.deepEqual(names.slice(0, 2), ["mcp_0_0_first_first_0", "mcp_2_0_second_second_0"]);
+	assert.deepEqual(deleted, ["extra"], "a server left out by the tool limit is closed");
+});

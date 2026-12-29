@@ -230,7 +230,7 @@ When `MCP_MODE` is `ask` or `auto`, MinAgent reads `.minagent/mcp.json` from the
 
 Each server may also set `tools`, an array of tool names to expose (others are ignored and do not count toward the limit; a listed name the server lacks gives a warning), and HTTP `headers` values may use `${NAME}` to read an environment variable, which can be set in the MinAgent `.env`, so tokens stay out of `mcp.json`: `"Authorization": "Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}"`. A missing or empty variable fails that server with a message naming it.
 
-MinAgent discovers server tools at startup and exposes up to 32 tools to the model, in server order, so put large servers last or limit them with `tools`. In `ask`, each call shows its arguments and waits for approval; in `auto`, calls run directly. Each input schema is limited to 8 KiB, all exposed tool definitions together to 64 KiB, and combined server instructions to 8 KiB. MCP text results are limited to 48,000 characters; supported images follow the same 10 MiB and four-image limits as local attachments. MCP servers run with the user's account permissions.
+MinAgent connects to all servers at the same time at startup, discovers their tools, and exposes up to 32 tools to the model, in server order, so put large servers last or limit them with `tools`. In `ask`, each call shows its arguments and waits for approval; in `auto`, calls run directly. Each input schema is limited to 8 KiB, all exposed tool definitions together to 64 KiB, and combined server instructions to 8 KiB. MCP text results are limited to 48,000 characters; supported images follow the same 10 MiB and four-image limits as local attachments. MCP servers run with the user's account permissions.
 
 ## Project layout
 

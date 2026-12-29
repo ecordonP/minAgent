@@ -53,6 +53,10 @@ export async function connectMcpServers({ configPath, defaultCwd }) {
 	let totalToolDefinitionBytes = 0;
 	let totalToolBudgetReached = false;
 
+	// Servers start at the same time; their tools are then registered in configuration order, so tool names and limits do
+	// not depend on which server answers first.
+	const connected = await Promise.all(entries.map(([serverName, serverConfig]) => connectServer(serverName, serverConfig, defaultCwd)));
+
 	for (let serverIndex = 0; serverIndex < entries.length; serverIndex += 1) {
 		if (totalToolBudgetReached) break;
 		if (toolDefinitions.length >= MAX_MCP_TOOLS) {
@@ -60,85 +64,76 @@ export async function connectMcpServers({ configPath, defaultCwd }) {
 			break;
 		}
 		const [serverName, serverConfig] = entries[serverIndex];
-		let client;
-		try {
-			// Optional "tools": names to expose from this server, so a large server does not use up the tool limit.
-			const allowed = serverConfig?.tools;
-			if (allowed !== undefined && (!Array.isArray(allowed) || allowed.some((name) => typeof name !== "string"))) {
-				throw new Error("Server tools must be an array of tool names.");
-			}
-			client = createClient(serverName, serverConfig, defaultCwd);
-			await client.connect();
-			const toolList = await client.listTools(allowed ? (tool) => allowed.includes(tool?.name) : undefined);
-			const remoteTools = toolList.tools;
-			const missing = allowed ? allowed.filter((name) => !remoteTools.some((tool) => tool?.name === name)) : [];
-			if (missing.length > 0 && !toolList.truncated) warnings.push(`MCP server "${serverName}" has no tool named ${missing.map((name) => JSON.stringify(name)).join(", ")}.`);
-			if (toolList.truncated) warnings.push(`MCP server "${serverName}" returned more than ${MAX_MCP_TOOLS} tools; only the first ${MAX_MCP_TOOLS} were considered.`);
-			clients.push(client);
-			servers.push({ name: serverName, transport: transportOf(serverConfig), status: "connected" });
-			if (client.instructions) serverGuidance.push({ serverName, instructions: client.instructions });
-			for (let toolIndex = 0; toolIndex < remoteTools.length; toolIndex += 1) {
-				if (toolDefinitions.length >= MAX_MCP_TOOLS) {
-					warnings.push(`Ignoring additional MCP tools after the ${MAX_MCP_TOOLS}-tool limit.`);
-					totalToolBudgetReached = true;
-					break;
-				}
-				const remoteTool = remoteTools[toolIndex];
-				if (!remoteTool || typeof remoteTool.name !== "string" || !remoteTool.name.trim()) {
-					warnings.push(`Ignoring an MCP tool with no valid name from server "${serverName}".`);
-					continue;
-				}
-				const functionName = makeFunctionName(serverIndex, toolIndex, serverName, remoteTool.name);
-				let parameters = remoteTool.inputSchema && typeof remoteTool.inputSchema === "object" && !Array.isArray(remoteTool.inputSchema)
-					? remoteTool.inputSchema
-					: { type: "object", properties: {} };
-				try {
-					if (parameters.type !== "object" || (parameters.properties !== undefined
-						&& (!parameters.properties || typeof parameters.properties !== "object" || Array.isArray(parameters.properties)))) {
-						throw new Error("inputSchema must describe an object with object properties.");
-					}
-					if (parameters.required !== undefined && (!Array.isArray(parameters.required)
-						|| parameters.required.some((item) => typeof item !== "string"))) {
-						throw new Error("inputSchema.required must be an array of strings.");
-					}
-					if (Buffer.byteLength(JSON.stringify(parameters), "utf8") > MAX_MCP_SCHEMA_BYTES) {
-						throw new Error(`inputSchema exceeds ${MAX_MCP_SCHEMA_BYTES} bytes.`);
-					}
-				} catch (error) {
-					warnings.push(`Ignoring MCP tool "${remoteTool.name}" from "${serverName}": ${error.message}`);
-					continue;
-				}
-				const description = [remoteTool.title, remoteTool.description || `Call the ${remoteTool.name} MCP tool.`]
-					.filter(Boolean)
-					.join(". ")
-					.replace(/[\u0000-\u001f\u007f]/g, " ")
-					.slice(0, MAX_MCP_TOOL_DESCRIPTION_CHARS);
-				const definition = {
-					type: "function",
-					function: {
-						name: functionName,
-						description: description + " (MCP server: " + serverName.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 128) + ".)",
-						parameters,
-					},
-				};
-				const definitionBytes = Buffer.byteLength(JSON.stringify(definition), "utf8");
-				if (totalToolDefinitionBytes + definitionBytes > MAX_MCP_TOTAL_TOOL_BYTES) {
-					warnings.push("Ignoring additional MCP tools after reaching the 64 KiB combined schema limit.");
-					totalToolBudgetReached = true;
-					break;
-				}
-				toolDefinitions.push(definition);
-				totalToolDefinitionBytes += definitionBytes;
-				toolLookup.set(functionName, { client, serverName, remoteToolName: remoteTool.name });
-			}
-		} catch (error) {
-			await client?.close();
+		const { client, toolList, missing, error } = connected[serverIndex];
+		if (error) {
 			warnings.push(`MCP server "${serverName}" could not be connected: ${error.message}`);
 			servers.push({ name: serverName, transport: transportOf(serverConfig), status: "failed", error: error.message });
+			continue;
+		}
+		const remoteTools = toolList.tools;
+		if (missing.length > 0 && !toolList.truncated) warnings.push(`MCP server "${serverName}" has no tool named ${missing.map((name) => JSON.stringify(name)).join(", ")}.`);
+		if (toolList.truncated) warnings.push(`MCP server "${serverName}" returned more than ${MAX_MCP_TOOLS} tools; only the first ${MAX_MCP_TOOLS} were considered.`);
+		clients.push(client);
+		servers.push({ name: serverName, transport: transportOf(serverConfig), status: "connected" });
+		if (client.instructions) serverGuidance.push({ serverName, instructions: client.instructions });
+		for (let toolIndex = 0; toolIndex < remoteTools.length; toolIndex += 1) {
+			if (toolDefinitions.length >= MAX_MCP_TOOLS) {
+				warnings.push(`Ignoring additional MCP tools after the ${MAX_MCP_TOOLS}-tool limit.`);
+				totalToolBudgetReached = true;
+				break;
+			}
+			const remoteTool = remoteTools[toolIndex];
+			if (!remoteTool || typeof remoteTool.name !== "string" || !remoteTool.name.trim()) {
+				warnings.push(`Ignoring an MCP tool with no valid name from server "${serverName}".`);
+				continue;
+			}
+			const functionName = makeFunctionName(serverIndex, toolIndex, serverName, remoteTool.name);
+			let parameters = remoteTool.inputSchema && typeof remoteTool.inputSchema === "object" && !Array.isArray(remoteTool.inputSchema)
+				? remoteTool.inputSchema
+				: { type: "object", properties: {} };
+			try {
+				if (parameters.type !== "object" || (parameters.properties !== undefined
+					&& (!parameters.properties || typeof parameters.properties !== "object" || Array.isArray(parameters.properties)))) {
+					throw new Error("inputSchema must describe an object with object properties.");
+				}
+				if (parameters.required !== undefined && (!Array.isArray(parameters.required)
+					|| parameters.required.some((item) => typeof item !== "string"))) {
+					throw new Error("inputSchema.required must be an array of strings.");
+				}
+				if (Buffer.byteLength(JSON.stringify(parameters), "utf8") > MAX_MCP_SCHEMA_BYTES) {
+					throw new Error(`inputSchema exceeds ${MAX_MCP_SCHEMA_BYTES} bytes.`);
+				}
+			} catch (error) {
+				warnings.push(`Ignoring MCP tool "${remoteTool.name}" from "${serverName}": ${error.message}`);
+				continue;
+			}
+			const description = [remoteTool.title, remoteTool.description || `Call the ${remoteTool.name} MCP tool.`]
+				.filter(Boolean)
+				.join(". ")
+				.replace(/[\u0000-\u001f\u007f]/g, " ")
+				.slice(0, MAX_MCP_TOOL_DESCRIPTION_CHARS);
+			const definition = {
+				type: "function",
+				function: {
+					name: functionName,
+					description: description + " (MCP server: " + serverName.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 128) + ".)",
+					parameters,
+				},
+			};
+			const definitionBytes = Buffer.byteLength(JSON.stringify(definition), "utf8");
+			if (totalToolDefinitionBytes + definitionBytes > MAX_MCP_TOTAL_TOOL_BYTES) {
+				warnings.push("Ignoring additional MCP tools after reaching the 64 KiB combined schema limit.");
+				totalToolBudgetReached = true;
+				break;
+			}
+			toolDefinitions.push(definition);
+			totalToolDefinitionBytes += definitionBytes;
+			toolLookup.set(functionName, { client, serverName, remoteToolName: remoteTool.name });
 		}
 	}
-	for (const [serverName, serverConfig] of entries) {
+	for (const [serverIndex, [serverName, serverConfig]] of entries.entries()) {
 		if (!servers.some((server) => server.name === serverName)) {
+			await connected[serverIndex].client?.close();
 			servers.push({ name: serverName, transport: transportOf(serverConfig), status: "skipped", error: "Not loaded after the MCP tool limit was reached." });
 		}
 	}
@@ -152,6 +147,26 @@ export async function connectMcpServers({ configPath, defaultCwd }) {
 		warnings,
 		close: () => Promise.allSettled(clients.map((client) => client.close())),
 	};
+}
+
+// Connects one server and lists its tools. Resolves { client, toolList, missing } or { error }; it never rejects.
+async function connectServer(serverName, serverConfig, defaultCwd) {
+	let client;
+	try {
+		// Optional "tools": names to expose from this server, so a large server does not use up the tool limit.
+		const allowed = serverConfig?.tools;
+		if (allowed !== undefined && (!Array.isArray(allowed) || allowed.some((name) => typeof name !== "string"))) {
+			throw new Error("Server tools must be an array of tool names.");
+		}
+		client = createClient(serverName, serverConfig, defaultCwd);
+		await client.connect();
+		const toolList = await client.listTools(allowed ? (tool) => allowed.includes(tool?.name) : undefined);
+		const missing = allowed ? allowed.filter((name) => !toolList.tools.some((tool) => tool?.name === name)) : [];
+		return { client, toolList, missing };
+	} catch (error) {
+		await client?.close();
+		return { error };
+	}
 }
 
 function emptyConnections(warnings = []) {
