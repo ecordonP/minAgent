@@ -42,7 +42,7 @@ export function serializeForSummary(conversationMessages) {
 			const calls = message.tool_calls.map((call) => `${call?.function?.name ?? "tool"}(${call?.function?.arguments ?? ""})`);
 			content += `${content ? "\n" : ""}[Tool calls: ${calls.join("; ")}]`;
 		}
-		if (message.role === "tool" && content.length > 2000) content = `${content.slice(0, 2000)}\n[Tool result truncated for compaction.]`;
+		if (message.role === "tool" && content.length > 2000) content = `${shortenedResult(content, 2000)}\n[Tool result truncated for compaction.]`;
 		return `[${message.role}] ${content}`;
 	}).join("\n\n");
 }
@@ -162,12 +162,20 @@ export function joinUserMessages(messages) {
 	return joined;
 }
 
-// Shortens the longest tool results until about excessTokens are freed, keeping their beginning. For the round that
+// The first limit characters of a tool result. For command output ("Exit code: ..."), the start and mostly the end,
+// where the errors are.
+function shortenedResult(content, limit) {
+	if (!content.startsWith("Exit code: ")) return content.slice(0, limit).toWellFormed();
+	const head = Math.floor(limit / 4);
+	return `${content.slice(0, head).toWellFormed()}\n[...]\n${content.slice(content.length - (limit - head)).toWellFormed()}`;
+}
+
+// Shortens the longest tool results until about excessTokens are freed (shortenedResult()). For the round that
 // compaction must keep whole because the model has not answered it yet. Returns how many results were shortened.
 export function shortenToolResults(messages, excessTokens, { minChars = 2000 } = {}) {
 	const results = messages.filter((message) => message.role === "tool" && typeof message.content === "string" && message.content.length > minChars);
 	const shorten = (content, limit) => (content.length <= limit ? content
-		: `${content.slice(0, limit).toWellFormed()}\n[Shortened to fit the context window: ${limit} of ${content.length} characters kept. Run the tool again for a smaller part if you need the rest.]`);
+		: `${shortenedResult(content, limit)}\n[Shortened to fit the context window: ${limit} of ${content.length} characters kept. Run the tool again for a smaller part if you need the rest.]`);
 	const freed = (limit) => results.reduce((sum, { content }) => sum + estimateTextTokens(content) - estimateTextTokens(shorten(content, limit)), 0);
 	let limit = Math.max(minChars, ...results.map(({ content }) => content.length));
 	while (limit > minChars && freed(limit) < excessTokens) limit = Math.max(minChars, Math.floor(limit * 0.75));

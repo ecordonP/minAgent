@@ -888,6 +888,9 @@ test("oversized results of the current round are shortened, longest first", () =
 	assert.equal(messages[0].content.length, 5000);
 	assert.equal(messages[2].content.length, 3000);
 	assert.equal(shortenToolResults([{ role: "user", content: "q" }], 100), 0);
+	const command = [{ role: "tool", content: `Exit code: 1\nfirst\n${"b".repeat(40_000)}\nthe error` }];
+	assert.equal(shortenToolResults(command, 5000), 1);
+	assert.match(command[0].content, /^Exit code: 1\nfirst\nb+\n\[\.\.\.\]\nb+\nthe error\n\[Shortened to fit/);
 });
 
 test("consecutive user messages are joined in the request only", () => {
