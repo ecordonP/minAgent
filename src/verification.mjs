@@ -1,5 +1,4 @@
-import { runShellCommand } from "./terminal-command.mjs";
-import { safeTerminalText } from "./terminal-text.mjs";
+import { commandOutputText, runShellCommand } from "./terminal-command.mjs";
 
 export const VERIFY_TIMEOUT_MS = 300_000;
 // Output kept for the model: the end of the output, where test runners print failures and summaries.
@@ -9,9 +8,9 @@ export const VERIFY_OUTPUT_LIMIT = 16 * 1024;
 // so it needs no approval and runs even when TERMINAL_MODE=off. Resolves { ok, aborted, exitCode, output, durationMs, report }.
 export async function runVerification(command, { shell, cwd, signal, timeoutMs = VERIFY_TIMEOUT_MS, run = runShellCommand }) {
 	const startedAt = performance.now();
-	const result = await run(command, { shell, cwd, signal, timeoutMs, outputLimit: VERIFY_OUTPUT_LIMIT, keep: "tail" });
+	const result = await run(command, { shell, cwd, signal, timeoutMs, outputLimit: VERIFY_OUTPUT_LIMIT });
 	const durationMs = performance.now() - startedAt;
-	const output = safeTerminalText(result.output ?? "").trimEnd();
+	const output = commandOutputText(result.output ?? "").trimEnd();
 	const ok = !result.startError && !result.timedOut && !result.aborted && result.exitCode === 0;
 	let outcome;
 	if (result.startError) outcome = `could not start (${result.startError})`;

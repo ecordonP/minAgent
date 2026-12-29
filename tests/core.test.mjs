@@ -12,7 +12,7 @@ import { createOpenAiClient, modelsEndpoint, readStreamingResponse } from "../sr
 import { createCheckpointStore } from "../src/checkpoints.mjs";
 import { chunkSummaryTranscript } from "../src/context.mjs";
 import { approvalPreview } from "../src/secrets.mjs";
-import { runShellCommand, runTerminalCommand } from "../src/terminal-command.mjs";
+import { commandOutputText, runShellCommand, runTerminalCommand } from "../src/terminal-command.mjs";
 import { createTerminalRendering } from "../src/markdown-terminal.mjs";
 import { prepareUserMessage } from "../src/attachments.mjs";
 import { AUTOCOMPLETE_PANEL_ROWS, buildAutocompleteState, formatAutocompletePanel, handleAutocompleteKeypress, handleControlJInput, handlePastedInput } from "../src/editor.mjs";
@@ -742,6 +742,28 @@ test("commands do not inherit variables that come only from the MinAgent .env", 
 	assert.equal(result.output.trim(), ",from-os");
 });
 
+test("run_terminal lets a long command finish and keeps the start and end of its output", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "minagent-long-output-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	await writeFile(join(root, "long.mjs"), 'import { writeFileSync } from "node:fs";\nconsole.log("first line");\nfor (let i = 0; i < 20000; i += 1) console.log("línea ñ " + i);\nconsole.log("the error");\nwriteFileSync("finished.txt", "yes");\nprocess.exitCode = 3;\n');
+	const options = { terminalMode: "auto", terminalCommandShell: process.platform === "win32" ? "cmd.exe" : "/bin/sh", rootDirectory: root };
+	const [text, slow, small] = await Promise.all([
+		runTerminalCommand({ command: "node long.mjs" }, options),
+		runTerminalCommand({ command: 'node -e "setTimeout(() => {}, 9000)"', timeout_seconds: "1" }, options),
+		runTerminalCommand({ command: 'node -p "1 + 1"' }, options),
+	]);
+	assert.equal(await readFile(join(root, "finished.txt"), "utf8"), "yes");
+	assert.match(text, /^Exit code: 3\nfirst line\nlínea ñ 0\n/);
+	assert.match(text, /\nlínea ñ \d+\n\[\.\.\. \d+ bytes left out \.\.\.\]\nlínea ñ \d+\n/);
+	assert.match(text, /\nlínea ñ 19999\nthe error\nThe middle of the output was left out/);
+	assert.ok(Buffer.byteLength(text) < 50 * 1024);
+	assert.doesNotMatch(text, /\ufffd/);
+	assert.match(slow, /stopped after 1 seconds\. .*larger timeout_seconds \(at most 600\)/);
+	assert.equal(small, "Exit code: 0\n2");
+	await assert.rejects(runTerminalCommand({ command: "x", timeout_seconds: "soon" }, options), /timeout_seconds must be/);
+	assert.equal(commandOutputText("\u001b[31mred\u001b[0m\r\n10%\r50%\r100%\ndone\r\r\n"), "red\n100%\ndone\n");
+});
+
 test("the command time limit holds when a background process keeps the output open", { timeout: 20_000 }, async () => {
 	const background = "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12000)'], { detached: true, stdio: 'inherit' }).unref(); console.log('started')";
 	const startedAt = performance.now();
@@ -807,9 +829,9 @@ test("!command parsing, output note for the model, and secret redaction", async 
 	const calls = [];
 	const ok = await runUserCommand("git status", {
 		shell: "sh", cwd: "/w",
-		run: async (command, options) => { calls.push({ command, keep: options.keep, cwd: options.cwd }); return { exitCode: 0, output: "clean\nAuthorization: Bearer abc.def\n" }; },
+		run: async (command, options) => { calls.push({ command, cwd: options.cwd }); return { exitCode: 0, output: "clean\nAuthorization: Bearer abc.def\n" }; },
 	});
-	assert.deepEqual(calls, [{ command: "git status", keep: "tail", cwd: "/w" }]);
+	assert.deepEqual(calls, [{ command: "git status", cwd: "/w" }]);
 	assert.equal(ok.outcome, "exited with code 0");
 	assert.match(ok.note, /^The user ran `git status` in the workspace terminal; it exited with code 0\.\nOutput:\nclean\n/);
 	assert.doesNotMatch(ok.note, /abc\.def/);

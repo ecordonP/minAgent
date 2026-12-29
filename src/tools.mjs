@@ -2,6 +2,7 @@ import { CHANGE_VIEW_MAX_LINES } from "./change-view.mjs";
 import { formatLineDiff } from "./diff.mjs";
 import { executeMcpTool } from "./mcp.mjs";
 import { executeSkillTool } from "./skills.mjs";
+import { DEFAULT_COMMAND_TIMEOUT_SECONDS, MAX_COMMAND_TIMEOUT_SECONDS } from "./terminal-command.mjs";
 import { UPDATE_TODOS_TOOL } from "./todos.mjs";
 
 // Schemas of the built-in workspace tools sent to the model; run_terminal is added only when TERMINAL_MODE allows it.
@@ -148,10 +149,13 @@ export const RUN_TERMINAL_TOOL = {
 	type: "function",
 	function: {
 		name: "run_terminal",
-		description: "Run a shell command in the workspace.",
+		description: "Run a shell command in the workspace and wait for it to finish. Each call starts a new shell in the workspace root, with no input; long output keeps its start and end.",
 		parameters: {
 			type: "object",
-			properties: { command: { type: "string" } },
+			properties: {
+				command: { type: "string" },
+				timeout_seconds: { type: "integer", minimum: 1, maximum: MAX_COMMAND_TIMEOUT_SECONDS, description: `Stop the command after this time; defaults to ${DEFAULT_COMMAND_TIMEOUT_SECONDS}. Raise it for long builds, installs, or tests` },
+			},
 			required: ["command"],
 		},
 	},

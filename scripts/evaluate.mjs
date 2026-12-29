@@ -8,6 +8,7 @@ import { BUILTIN_TOOLS } from "../src/tools.mjs";
 const usage = `Usage: node scripts/evaluate.mjs --live [--task name[,name...]]
 Runs ${evaluationTasks.length} small tasks against the endpoint configured in the MinAgent .env, each in its own temporary
 workspace, and prints JSON metrics. It sends real requests; no files of your projects are read or changed.
+Tasks that use the terminal run the model's commands without asking, only in that workspace unless a program leaves it.
 Tasks: ${evaluationTasks.map((task) => task.name).join(", ")}`;
 
 const argv = process.argv.slice(2);

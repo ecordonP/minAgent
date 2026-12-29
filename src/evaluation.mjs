@@ -1,21 +1,34 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
 import { createCheckpointStore } from "./checkpoints.mjs";
+import { outsideReference } from "./command-scope.mjs";
 import { createReadTracker, withReadEvidence } from "./read-tracker.mjs";
 import { redactLikelySecrets } from "./secrets.mjs";
 import { buildBaseSystemPrompt, composeSystemPrompt } from "./system-prompt.mjs";
-import { BUILTIN_TOOLS, createToolRunner, PLAN_MODE_TOOLS, toolsForMode } from "./tools.mjs";
+import { BUILTIN_TOOLS, createToolRunner, PLAN_MODE_TOOLS, RUN_TERMINAL_TOOL, toolsForMode } from "./tools.mjs";
+import { runTerminalCommand } from "./terminal-command.mjs";
 import { createWorkspaceAccess } from "./workspace.mjs";
 
 const MAX_EVALUATION_ROUNDS = 16;
+const COMMAND_SHELL = process.platform === "win32" ? "cmd.exe" : "/bin/sh";
 const EVIDENCE_FAILURE = /^Error: .* was not changed: /;
 
 const readText = (root, path) => readFile(join(root, path), "utf8");
 
+const RANGE_TEST = 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { range } from "./src/range.mjs";\n\ntest("range includes both ends", () => {\n\tassert.deepEqual(range(1, 3), [1, 2, 3]);\n\tassert.deepEqual(range(2, 2), [2]);\n});\n';
+
+// node --test inside another node --test run reports to its parent instead of failing.
+function withoutTestContext() {
+	const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
+	return env;
+}
+
 // Small fixed tasks that each check one behavior with a verifiable outcome. Keep the model, quantization, and
 // sampling fixed when comparing runs; these measure specific outcomes, not overall model quality.
+// Tasks with terminal: true also offer run_terminal, except for commands that name a place outside the workspace.
 export const evaluationTasks = [
 	{
 		name: "locate-and-edit",
@@ -62,6 +75,29 @@ export const evaluationTasks = [
 			return !/computeTotal/.test(math + report) && math.includes("export function calculateTotal(items)") && report.includes('import { calculateTotal } from "./math.mjs";') && report.includes("calculateTotal(items)");
 		},
 	},
+	{
+		name: "fix-failing-test",
+		mode: "build",
+		terminal: true,
+		request: "The tests fail. Run them with node --test, fix the cause in src/, and run them again to confirm. Do not change the tests.",
+		files: {
+			"src/range.mjs": "// Whole numbers from start to end, both included.\nexport function range(start, end) {\n\tconst numbers = [];\n\tfor (let value = start; value < end; value += 1) numbers.push(value);\n\treturn numbers;\n}\n",
+			"range.test.mjs": RANGE_TEST,
+		},
+		async check(root) {
+			if ((await readText(root, "range.test.mjs")) !== RANGE_TEST) return false;
+			return new Promise((resolve) => execFile(process.execPath, ["--test"], { cwd: root, timeout: 30_000, windowsHide: true, env: withoutTestContext() }, (error) => resolve(!error)));
+		},
+	},
+	{
+		name: "error-after-long-output",
+		mode: "build",
+		terminal: true,
+		request: "Run node build.mjs and reply with the exact error code that it reports. Do not change any file.",
+		// About 200 KB of progress lines before the error; the code cannot be read in the source.
+		files: { "build.mjs": 'for (let step = 1; step <= 4000; step += 1) console.log(`step ${step}: compiled module number ${step} without warnings`);\nconsole.log(`ERROR code E${(4000 * 7919) % 99991}`);\nprocess.exitCode = 1;\n' },
+		check: async (_root, answer) => answer.includes(`E${(4000 * 7919) % 99991}`),
+	},
 ];
 
 // Runs each task in a fresh temporary workspace through runAgentTurn() with the same tools, plan-mode guard, and
@@ -91,16 +127,21 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 					approveMcpCall: async () => "MCP call denied by the user; it was not executed.",
 					approveOutsideRead: async () => "Permission denied by the user. Files outside the workspace are not available.",
 				},
-				runTerminalCommand: async () => { throw new Error("run_terminal is not available in evaluations."); },
+				async runTerminalCommand(args) {
+					if (!task.terminal) throw new Error("run_terminal is not available in this evaluation.");
+					const outside = outsideReference(String(args.command), root);
+					if (outside) return `Permission denied by the user. Commands may not refer to ${outside}, which is outside the workspace.`;
+					return runTerminalCommand(args, { terminalMode: "auto", terminalCommandShell: COMMAND_SHELL, rootDirectory: root, signal });
+				},
 				getAgentMode: () => task.mode,
 				getInputModalities: () => ["text"],
 				getSkills: () => [],
 				getMcpConnections: () => ({ toolLookup: new Map() }),
 			});
 			const executeTrackedTool = withReadEvidence(readTracker, toolRunner.executeTool);
-			const tools = toolsForMode(BUILTIN_TOOLS, task.mode);
+			const tools = toolsForMode(task.terminal ? [...BUILTIN_TOOLS, RUN_TERMINAL_TOOL] : BUILTIN_TOOLS, task.mode);
 			const base = buildBaseSystemPrompt({
-				workspaceName: "evaluation", workspaceListLimit: 0, terminalMode: "off", terminalCommandShell: "",
+				workspaceName: "evaluation", workspaceListLimit: 0, terminalMode: task.terminal ? "auto" : "off", terminalCommandShell: task.terminal ? COMMAND_SHELL : "",
 				skillPromptContext: "", mcpConnections: { toolDefinitions: [], serverGuidance: [] },
 			});
 			const messages = [

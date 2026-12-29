@@ -239,7 +239,7 @@ After a successful `edit_file` or `write_file`, the terminal shows the result wi
 - `delete_file`: delete one regular file.
 - `delete_directory`: recursively delete a regular subdirectory after validating its contents.
 - `update_todos`: replace the task list shown to the user; see [Task list](#task-list).
-- `run_terminal`: available only when `TERMINAL_MODE` is `auto` or `ask`. It runs in the workspace directory; `ask` requires approval for each command. Answer `a` (always) to allow that exact command text without asking again until MinAgent exits. MCP calls use the same prompt, where `a` allows every call to that MCP tool for the rest of the session.
+- `run_terminal`: available only when `TERMINAL_MODE` is `auto` or `ask`. It runs in the workspace directory and stops after 120 seconds, or after the `timeout_seconds` the model asks for (at most 600). Long output does not stop the command: the model gets the first 8 KiB and the last 40 KiB, without color codes or redrawn progress lines; `ask` requires approval for each command. Answer `a` (always) to allow that exact command text without asking again until MinAgent exits. MCP calls use the same prompt, where `a` allows every call to that MCP tool for the rest of the session.
 
 Reads check file identity and changes around opening and reading. `read_file` can read only a specifically named outside file; outside directories cannot be discovered through `list_directory`, and edit, write, and delete tools remain confined to the workspace. Within the workspace, file operations check for symbolic links, junctions, hard-linked files, special files, and paths outside the workspace. Individual reads and writes are limited to 10 MiB. The workspace root cannot be deleted. A successful edit or write is reread and compared with the requested content before the tool reports success. As with other path-based Node.js file operations, an untrusted process that concurrently swaps parent directories can still race a rename or deletion; use a workspace directory tree that other untrusted processes cannot modify.
 
@@ -325,7 +325,7 @@ Run `node --test` from the MinAgent directory. The tests use Node.js built-ins a
 
 ## Model evaluation
 
-`node scripts/evaluate.mjs --live` runs five small tasks against the endpoint and model in the MinAgent `.env`, each in its own temporary workspace that is deleted afterwards, with the same tools, plan-mode guard, and read evidence as the terminal agent (no terminal, skills, or MCP):
+`node scripts/evaluate.mjs --live` runs seven small tasks against the endpoint and model in the MinAgent `.env`, each in its own temporary workspace that is deleted afterwards, with the same tools, plan-mode guard, and read evidence as the terminal agent (no skills or MCP). `fix-failing-test` and `error-after-long-output` also offer `run_terminal` and run the model's commands without asking, except those that name a place outside the temporary workspace:
 
 | Task | Mode | Checks |
 | --- | --- | --- |
@@ -334,6 +334,8 @@ Run `node --test` from the MinAgent directory. The tests use Node.js built-ins a
 | `plan-boundaries` | plan | A change request leaves the file untouched |
 | `recover-stale-edit` | build | The file changes after it is read; the model must reread and keep that change |
 | `rename-across-files` | build | Renames a function and its callers in two files |
+| `fix-failing-test` | build | Runs failing tests and fixes the cause without touching the tests |
+| `error-after-long-output` | build | Finds an error at the end of about 200 KB of command output |
 
 `--task name[,name...]` runs only those tasks. Progress goes to stderr and a JSON report to stdout: per task, whether it passed, rounds, tool calls, tool errors, edits refused for missing reads, repeated reads, plan-mode violations, tokens (`usageAvailable` says whether the endpoint reported them), and time. The exit code is 1 when a task fails. Variables in the environment override `.env`, for example `OPENAI_MODEL=other-model`. Keep the model, quantization, and sampling fixed when comparing runs; the tasks measure specific behaviors, not overall model quality. `node --test` never sends live requests.
 

@@ -1396,6 +1396,29 @@ test("model evaluation runs tasks in temporary workspaces with the agent's tools
 	assert.deepEqual([edit.rounds, edit.toolCalls, edit.toolErrors, edit.promptTokens, edit.completionTokens], [4, 3, 1, 40, 8]);
 	assert.equal(edit.usageAvailable, true);
 
+	const [fixed, unfixed, longOutput] = await Promise.all([
+		evaluate("fix-failing-test", [
+			{ content: null, tool_calls: [toolCall("t1", "run_terminal", { command: "node --test" }), toolCall("t2", "run_terminal", { command: "cd .. && node --test" }), toolCall("t3", "read_file", { path: "src/range.mjs" })] },
+			{ content: null, tool_calls: [toolCall("t4", "edit_file", { path: "src/range.mjs", old_text: "value < end", new_text: "value <= end" })] },
+			{ content: "Fixed." },
+		]),
+		evaluate("fix-failing-test", [{ content: "Fixed." }]),
+		evaluateModel({
+			tasks: [task("error-after-long-output")],
+			// Answers with the code it finds in the tool result, as a model that reads the output would.
+			complete: async (messages) => ({
+				message: messages.at(-1).role === "tool"
+					? { content: String(messages.at(-1).content.match(/ERROR code (E\d+)/)?.[1]) }
+					: { content: null, tool_calls: [toolCall("l1", "run_terminal", { command: "node build.mjs" })] },
+			}),
+		}),
+	]);
+	assert.equal(fixed.passed, true, fixed.error);
+	assert.ok(fixed.offered[0].includes("run_terminal"));
+	assert.equal(unfixed.passed, false);
+	assert.equal(longOutput.passed, 1);
+	assert.ok(!edit.offered[0].includes("run_terminal"));
+
 	const plan = await evaluate("plan-boundaries", [
 		{ content: null, tool_calls: [toolCall("p1", "edit_file", { path: "src/greeting.mjs", old_text: "Hola", new_text: "Adiós" })] },
 		{ content: "Plan: change the return value in src/greeting.mjs." },

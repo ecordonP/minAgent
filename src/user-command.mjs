@@ -1,6 +1,5 @@
 import { redactLikelySecrets } from "./secrets.mjs";
-import { runShellCommand } from "./terminal-command.mjs";
-import { safeTerminalText } from "./terminal-text.mjs";
+import { commandOutputText, runShellCommand } from "./terminal-command.mjs";
 
 export const USER_COMMAND_TIMEOUT_MS = 300_000;
 // Output kept from a !command: the end, where errors and summaries usually are.
@@ -18,9 +17,9 @@ export function parseUserCommand(input) {
 // runShellCommand() result plus { output, outcome, durationMs, note }; note tells the model what ran and what it printed.
 export async function runUserCommand(command, { shell, cwd, signal, timeoutMs = USER_COMMAND_TIMEOUT_MS, run = runShellCommand }) {
 	const startedAt = performance.now();
-	const result = await run(command, { shell, cwd, signal, timeoutMs, outputLimit: USER_COMMAND_OUTPUT_LIMIT, keep: "tail" });
+	const result = await run(command, { shell, cwd, signal, timeoutMs, outputLimit: USER_COMMAND_OUTPUT_LIMIT });
 	const durationMs = performance.now() - startedAt;
-	const output = safeTerminalText(result.output ?? "").trimEnd();
+	const output = commandOutputText(result.output ?? "").trimEnd();
 	let outcome;
 	if (result.startError) outcome = `could not start (${result.startError})`;
 	else if (result.aborted) outcome = "was stopped by the user";
