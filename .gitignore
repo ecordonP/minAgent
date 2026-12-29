@@ -1,0 +1,18 @@
+.env
+.env.*
+!.env.example
+
+# Local MCP configuration may contain commands, paths, headers, or credentials.
+.minagent/mcp.json
+
+# Saved conversations contain file contents and command output.
+.minagent/sessions/
+
+# Prompt history.
+.minagent/history/
+
+# Runtime and editor files
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
