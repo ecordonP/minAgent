@@ -83,6 +83,8 @@ let maxToolRounds;
 let persistentMaxTurns;
 // The latest /persistent goal while it is unfinished, so /persistent alone can resume it.
 let unfinishedGoal = "";
+// Whether that goal waits for an answer from the user; the next message in persistent mode is then the answer.
+let goalBlocked = false;
 let sampling;
 let thinkingMode;
 // Command run after a final answer in a turn that changed files ("" disables it); set by VERIFY_COMMAND or /verify.
@@ -99,7 +101,9 @@ const todoList = createTodoList();
 // prompt cache, stay stable between rounds. Within a turn the model sees the list in its update_todos results.
 let todoPromptText = "";
 // "build" allows every configured tool; "plan" offers only the read-only and plan tools (tools.mjs); "yolo" is build
-// without approval questions for file changes and commands that stay in the working directory. Tab switches between build and plan, so YOLO is only reached with /mode yolo or --yolo.
+// without approval questions for file changes and commands that stay in the working directory. "persistent" is
+// build where every message is a goal (pursueGoal()). Tab goes through them in this order.
+const AGENT_MODES = ["plan", "build", "yolo", "persistent"];
 let agentMode = commandLine.plan ? "plan" : commandLine.yolo ? "yolo" : "build";
 // The mode the model was last told about; a switch is announced with the next user message, so toggling back is silent.
 let modeSeenByModel = modelMode();
@@ -176,7 +180,7 @@ const FILE_CHANGE_TOOLS = new Set(["write_file", "edit_file", "delete_file", "de
 // Tool schemas sent to the model: the built-in ones, then run_terminal, skills, and MCP tools added at startup.
 const tools = [...BUILTIN_TOOLS];
 
-// The mode as the model sees it: YOLO changes the approvals, not the tools.
+// The mode as the model sees it: YOLO and persistent offer the same tools as build.
 function modelMode() {
 	return agentMode === "plan" ? "plan" : "build";
 }
@@ -371,8 +375,7 @@ function editApprovalLabel() {
 }
 
 function modeLabel() {
-	if (agentMode === "yolo") return t("mode.yolo");
-	return agentMode === "plan" ? t("mode.plan") : t("mode.build", { approval: editApprovalLabel() });
+	return t(`mode.${agentMode}`, { approval: editApprovalLabel() });
 }
 
 // Changes the tools and system prompt for the next request; the model hears about it with the next user message.
@@ -387,7 +390,7 @@ function setAgentMode(argument) {
 	print("");
 	// "edit" is the earlier name of build mode.
 	const mode = requested === "edit" ? "build" : requested;
-	if (mode && !["build", "plan", "yolo"].includes(mode)) {
+	if (mode && !AGENT_MODES.includes(mode)) {
 		uiPrint(uiText(t("mode.usage"), "warning"));
 		return;
 	}
@@ -1083,6 +1086,7 @@ async function startNewConversation() {
 	// The new conversation's system prompt already states the mode.
 	modeSeenByModel = modelMode();
 	unfinishedGoal = "";
+	goalBlocked = false;
 	plansWrittenInPlanMode.clear();
 	await refreshWorkspaceSnapshot();
 	stdout.write("\u001b[2J\u001b[H");
@@ -1379,9 +1383,10 @@ function readCommandLine() {
 }
 
 // Runs one user turn with its checkpoint group. extraText is added to the message as is, without looking for
-// attachments in it. With persistent, input is a goal and the turn lasts until it ends (persistent.mjs).
+// attachments in it. With persistent, the turn lasts until the goal ends (persistent.mjs); goalText is that goal when
+// input is only a reply about it.
 // Resolves { answer, goal }, where goal is the runPersistentGoal() result or null, or undefined when the user stopped it.
-async function runUserTurn(input, { fileReferences = [], extraText = "", persistent = false } = {}) {
+async function runUserTurn(input, { fileReferences = [], extraText = "", persistent = false, goalText = input } = {}) {
 	const { message } = await prepareUserMessage(input, fileReferences);
 	for (const text of [extraText, persistent ? GOAL_INSTRUCTIONS : ""].filter(Boolean)) {
 		if (typeof message.content === "string") message.content = [message.content, text].filter(Boolean).join("\n\n");
@@ -1398,7 +1403,7 @@ async function runUserTurn(input, { fileReferences = [], extraText = "", persist
 		return await runInterruptibleModelOperation(
 			async (signal) => {
 				const goal = persistent ? await runPersistentGoal({
-					goal: [input, extraText].filter(Boolean).join("\n\n"),
+					goal: [goalText, extraText].filter(Boolean).join("\n\n"),
 					signal,
 					maxTurns: persistentMaxTurns,
 					async onTurn({ turn, maxTurns }) {
@@ -1498,17 +1503,20 @@ async function finishWorktree(remove) {
 	}
 }
 
-// /persistent: works on a goal until it is met, blocked, or stopped; approvals apply as in any turn.
-async function pursueGoal(argument) {
-	const goal = argument || unfinishedGoal;
+// /persistent and persistent mode: works on a goal until it is met, blocked, or stopped; approvals apply as in any
+// turn. With reply, input answers the question that blocked the unfinished goal.
+async function pursueGoal(input, { fileReferences = [], reply = false } = {}) {
+	const goal = reply ? `${unfinishedGoal}\n\nThe user's answer to your question: ${input}` : input || unfinishedGoal;
 	if (!goal || agentMode === "plan") {
 		uiPrint(uiText(t(goal ? "persistent.planMode" : "persistent.usage"), "warning"));
 		return;
 	}
 	unfinishedGoal = goal;
+	goalBlocked = false;
 	try {
-		const result = (await runUserTurn(goal, { persistent: true }))?.goal ?? { status: "stopped" };
+		const result = (await runUserTurn(input || goal, { fileReferences, persistent: true, goalText: goal }))?.goal ?? { status: "stopped" };
 		if (result.status === "completed") unfinishedGoal = "";
+		goalBlocked = result.status === "blocked";
 		uiPrint(uiText(goalOutcome(result), result.status === "completed" ? "added" : "warning", true));
 	} finally {
 		await saveCurrentSession();
@@ -1620,18 +1628,18 @@ async function main() {
 		const selectedFileReferences = new Set();
 		let firstPrompt = true;
 		const promptLabel = t("prompt.input");
-		// The prompt starts with a mode badge, " BUILD " or " PLAN ", so the mode is always in view; Tab redraws it.
+		// The prompt starts with a mode badge, such as " BUILD ", so the mode is always in view; Tab redraws it.
 		const promptBadge = () => ` ${t(`prompt.mode.${agentMode}`)} `;
 		const promptVisibleLength = () => terminalTextWidth(promptBadge()) + 1 + terminalTextWidth(promptLabel);
 		const promptText = () => {
 			if (!useColor) return `[${promptBadge().trim()}] ${promptLabel}`;
-			const [red, green, blue] = UI_COLORS[{ plan: "warning", yolo: "error" }[agentMode] ?? "added"];
+			const [red, green, blue] = UI_COLORS[{ plan: "warning", build: "added" }[agentMode] ?? agentMode];
 			const [textRed, textGreen, textBlue] = UI_COLORS.assistantBackground;
 			const badge = `\u0001\u001b[1;48;2;${red};${green};${blue};38;2;${textRed};${textGreen};${textBlue}m\u0002${promptBadge()}\u0001\u001b[0m\u0002`;
 			return `${badge} \u0001\u001b[38;2;31;226;220m\u0002${promptLabel.trimEnd()}\u0001\u001b[0m\u0002 `;
 		};
-		const toggleAgentMode = () => {
-			applyAgentMode(agentMode === "plan" ? "build" : "plan");
+		const cycleAgentMode = (step) => {
+			applyAgentMode(AGENT_MODES.at((AGENT_MODES.indexOf(agentMode) + step) % AGENT_MODES.length));
 			terminal.setPrompt(promptText());
 			terminal.prompt(true);
 		};
@@ -1686,13 +1694,14 @@ async function main() {
 			}
 			// Ctrl+J sends LF; insert it in the readline buffer instead of submitting the turn.
 			if (handleControlJInput(key, character, terminal)) return;
-			// Tab (or Shift+Tab) switches between build and plan at the main prompt. It is renamed so readline inserts no
+			// Tab goes to the next mode at the main prompt, Shift+Tab to the previous one. It is renamed so readline inserts no
 			// tab, and ignored during a request or an approval question so the tools stay the same within a turn.
 			if (key?.name === "tab" && !key.ctrl && !key.meta) {
+				const step = key.shift ? -1 : 1;
 				key.name = "unbound";
 				key.ctrl = true;
 				key.shift = false;
-				if (promptActive && !activeModelOperationController) toggleAgentMode();
+				if (promptActive && !activeModelOperationController) cycleAgentMode(step);
 				return;
 			}
 			const action = handleAutocompleteKeypress(autocompleteState, key, terminal);
@@ -1800,7 +1809,8 @@ async function main() {
 					selectedFileReferences.clear();
 					clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
 					printUserBubble(input);
-					await runUserTurn(input, { fileReferences });
+					if (agentMode === "persistent") await pursueGoal(input, { fileReferences, reply: goalBlocked });
+					else await runUserTurn(input, { fileReferences });
 				} catch (error) {
 					printError(error);
 				}

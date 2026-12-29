@@ -12,6 +12,8 @@ export const UI_COLORS = {
 	warning: [255, 177, 109],
 	error: [255, 108, 132],
 	added: [124, 222, 146],
+	yolo: [255, 140, 140],
+	persistent: [140, 190, 255],
 	userBackground: [18, 49, 58],
 	assistantBackground: [13, 21, 35],
 };

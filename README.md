@@ -124,7 +124,7 @@ When enabled, the inventory is refreshed before each model request. If the works
 
 ## Input, multiline text, and file attachments
 
-Press `Tab` to switch between build and plan mode. When you return to build mode after the model saved plans with `write_plan`, your next message tells it which plan files were written, so "carry out the plan" is enough. `Up` and `Down` recall earlier inputs, including those from previous runs in the same workspace (the latest 200, saved in `.minagent/history/<workspace-hash>.json` in the MinAgent installation directory; inputs longer than 4,000 characters and answers to approval questions are not saved; the file is unencrypted, like saved sessions).
+Press `Tab` to go through the modes: plan, build, [YOLO](#yolo-mode), and [persistent](#persistent-goals); `Shift+Tab` goes back. When you return to build mode after the model saved plans with `write_plan`, your next message tells it which plan files were written, so "carry out the plan" is enough. `Up` and `Down` recall earlier inputs, including those from previous runs in the same workspace (the latest 200, saved in `.minagent/history/<workspace-hash>.json` in the MinAgent installation directory; inputs longer than 4,000 characters and answers to approval questions are not saved; the file is unencrypted, like saved sessions).
 
 Start a line with `!` to run a command yourself, without the model: `!git status`, `!npm test`. It runs in the workspace with the terminal shell, needs no approval, works in both modes and with `TERMINAL_MODE=off`, stops after 300 seconds or when you press `Esc`, and shows the last 16 KiB of its output. The command and the last 8 KiB of its output (likely secrets redacted) are added as a note to your next message, so you can ask the model about the result.
 
@@ -153,7 +153,7 @@ Type `/` to open command autocomplete. Use ↑/↓ to choose a command and Enter
 - `/mcp`: show whether MCP is enabled, each configured server with its transport and status (connected, failed with the error, or skipped at the tool limit), its tools, which tools were allowed with "always", and remaining warnings.
 - `/worktree [apply|discard]`: review or decide on the changes made with [`--worktree`](#isolated-copy-worktree).
 - `/persistent [goal]`: work on a goal until it is met, or resume the last unfinished one. See [Persistent goals](#persistent-goals).
-- `/mode [build|plan|yolo]`: show or change the mode; `Tab` (or `Shift+Tab`) at the prompt switches between them, and the prompt always starts with a ` BUILD ` or ` PLAN ` badge. In `build` mode (the default) the model has every configured tool, skill, and MCP server. In `plan` mode it can only read, list, and search the workspace, keep its task list, and use `read_plan` and `write_plan`, which read and write Markdown plans in the workspace folder `plans/` (a plain file name such as `auth-refactor.md`; no subfolders). Editing, writing, deleting, `run_terminal`, skills, and MCP tools are removed from the request and blocked if called; AGENTS.md and the rest of the system prompt stay. Plan writes follow `EDIT_MODE` and are covered by `/undo`. `Tab` is ignored while a request runs. The model is told about a switch with your next message; `/mode edit` still works as an alias of `build`.
+- `/mode [plan|build|yolo|persistent]`: show or change the mode; `Tab` and `Shift+Tab` at the prompt go through them, and the prompt always starts with a badge for the current one: ` PLAN ` (orange), ` BUILD ` (green), ` YOLO ` (light red), or ` PERSISTENT ` (light blue). In `build` mode (the default) the model has every configured tool, skill, and MCP server. In `plan` mode it can only read, list, and search the workspace, keep its task list, and use `read_plan` and `write_plan`, which read and write Markdown plans in the workspace folder `plans/` (a plain file name such as `auth-refactor.md`; no subfolders). Editing, writing, deleting, `run_terminal`, skills, and MCP tools are removed from the request and blocked if called; AGENTS.md and the rest of the system prompt stay. Plan writes follow `EDIT_MODE` and are covered by `/undo`. `Tab` is ignored while a request runs. The model is told about a switch with your next message; `/mode edit` still works as an alias of `build`.
 - `/think [on|off|auto]`: show the thinking mode and sampling values, or change the thinking mode for this session. `off` makes Qwen3-style models answer without a reasoning phase, which is much faster for simple requests.
 - `/verify [command|off]`: show the verification command, set one for this session (it is not written to `.env`), or turn it off. See [Verification](#verification).
 - `/todos`: show the model's task list. See [Task list](#task-list).
@@ -166,7 +166,7 @@ Compaction also runs automatically once the context passes 85% of the window. It
 
 ## YOLO mode
 
-`/mode yolo` (or starting with `--yolo`) is build mode without questions inside the working directory. The prompt shows a red ` YOLO ` badge. `Tab` leaves it but never enters it, and it is not saved between runs.
+`/mode yolo` (or `Tab`, or starting with `--yolo`) is build mode without questions inside the working directory. The prompt shows a light red ` YOLO ` badge. The mode is not saved between runs.
 
 - Without asking: file changes, which can never leave the workspace, and commands that do not refer to anything outside the working directory.
 - Still asking: commands that name an outside path, `..`, `~`, or an environment variable (also with `TERMINAL_MODE=auto`), `read_file` outside the workspace, and MCP calls and skills set to `ask`. With `-p` these are refused.
@@ -188,9 +188,11 @@ Files ignored by Git, such as `node_modules` or `.env`, are not copied, so a `VE
 
 `/persistent <goal>` keeps the model working until the goal is met, without a new message after each answer. State the result and how to check it: `/persistent Every test in tests/ passes with node --test`. `VERIFY_COMMAND` makes the check independent of the model's opinion: while it fails, the goal is not accepted as completed.
 
+In persistent mode (`Tab` or `/mode persistent`, light blue ` PERSISTENT ` badge) every message is a goal, without typing the command. If the model stops to ask you something, your next message is the answer and the goal goes on.
+
 The model ends its answer with `GOAL COMPLETED` or `GOAL BLOCKED: reason`. The first completion claim is answered with a request to check the result; only a second one in a row ends the run. It also ends when you press `Esc`, when every tool call of a response is denied, after three answers in a row without tool calls, or after `PERSISTENT_MAX_TURNS` answers (default 50, at most 1000). `/persistent` without a goal resumes the last unfinished one.
 
-Approvals still apply, so an open question waits for you; YOLO mode avoids them for work inside the directory. One `/undo` reverts the file changes of the whole run.
+Approvals still apply, so an open question waits for you; persistent mode asks like build mode. To work on a goal without those questions inside the directory, use `/persistent <goal>` in YOLO mode. One `/undo` reverts the file changes of the whole run.
 
 ## Activity line
 
