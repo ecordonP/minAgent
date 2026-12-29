@@ -151,6 +151,7 @@ Type `/` to open command autocomplete. Use ↑/↓ to choose a command and Enter
 - `/model [id|number]` (or `/models`): without an argument, show the current model and the endpoint's model list (`/models`). With an id or list number, use that model for the rest of the MinAgent session; it is not written to `.env`.
 - `/skills`: show whether skills are enabled, the loaded skills with their directories, the searched directories, and skill loading warnings.
 - `/mcp`: show whether MCP is enabled, each configured server with its transport and status (connected, failed with the error, or skipped at the tool limit), its tools, which tools were allowed with "always", and remaining warnings.
+- `/worktree [apply|discard]`: review or decide on the changes made with [`--worktree`](#isolated-copy-worktree).
 - `/persistent [goal]`: work on a goal until it is met, or resume the last unfinished one. See [Persistent goals](#persistent-goals).
 - `/mode [build|plan|yolo]`: show or change the mode; `Tab` (or `Shift+Tab`) at the prompt switches between them, and the prompt always starts with a ` BUILD ` or ` PLAN ` badge. In `build` mode (the default) the model has every configured tool, skill, and MCP server. In `plan` mode it can only read, list, and search the workspace, keep its task list, and use `read_plan` and `write_plan`, which read and write Markdown plans in the workspace folder `plans/` (a plain file name such as `auth-refactor.md`; no subfolders). Editing, writing, deleting, `run_terminal`, skills, and MCP tools are removed from the request and blocked if called; AGENTS.md and the rest of the system prompt stay. Plan writes follow `EDIT_MODE` and are covered by `/undo`. `Tab` is ignored while a request runs. The model is told about a switch with your next message; `/mode edit` still works as an alias of `build`.
 - `/think [on|off|auto]`: show the thinking mode and sampling values, or change the thinking mode for this session. `off` makes Qwen3-style models answer without a reasoning phase, which is much faster for simple requests.
@@ -168,6 +169,17 @@ Compaction also runs automatically once the context passes 85% of the window. It
 `/mode yolo` (or starting with `--yolo`) is build mode without questions: commands, file changes, MCP calls, skills, and `read_file` outside the workspace run at once. The prompt shows a red ` YOLO ` badge. `Tab` leaves it but never enters it, and it is not saved between runs.
 
 There is no list of forbidden commands: such a list is easy to get around, so it would only look safe. Commands run with your account's permissions and can change or delete anything you can; `/undo` does not cover them. Use it in a project under version control, preferably in a container or virtual machine. `TERMINAL_MODE=off` still removes the terminal, and file tools still cannot change anything outside the workspace.
+
+## Isolated copy (worktree)
+
+`minagent --worktree` works on a separate copy of the project's Git repository, so nothing reaches your files until you accept it. The copy starts with your current files, including uncommitted and untracked ones. It needs a repository with at least one commit.
+
+- `/worktree` shows the changes; `/worktree apply` brings them to the project, uncommitted and unstaged; `/worktree discard` removes them.
+- On exit with pending changes, MinAgent asks whether to apply them, keep the copy (the default, also after `Ctrl+C`), or discard them. A kept copy stays in `.minagent/worktrees/` in the MinAgent installation directory, with a patch next to it.
+- With `-p`, nothing is applied: the copy and the patch are kept, and `--json` reports them in `worktree` (`files`, `path`, `patch`).
+- If you changed the same lines meanwhile, applying fails and changes nothing.
+
+Files ignored by Git, such as `node_modules` or `.env`, are not copied, so a `VERIFY_COMMAND` may first need the dependencies installed there; ignored files created in the copy are not applied. The copy protects the project's files from edits, not the computer: commands can still reach the rest of the disk, and Git commands share the repository's branches and remotes.
 
 ## Persistent goals
 
@@ -284,6 +296,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/i18n.mjs`: interface texts in English and Spanish (`UI_LANGUAGE`).
 - `src/openai.mjs`: OpenAI-compatible SSE client, one-hour timeout, tool-call reassembly, and reasoning deltas.
 - `src/cli.mjs`: command-line options.
+- `src/worktree.mjs`: the Git copy behind `--worktree`.
 - `src/persistent.mjs`: the loop behind `/persistent`.
 - `src/config.mjs`: `.env` loading and configuration validation.
 - `src/workspace.mjs`: workspace boundaries, file operations, and text search.

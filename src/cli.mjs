@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 
-export const USAGE = `Usage: minagent [--plan | --yolo]
-       minagent -p "request" [--plan | --yolo] [--persistent] [--stdin] [--json]
+export const USAGE = `Usage: minagent [--plan | --yolo] [--worktree]
+       minagent -p "request" [--plan | --yolo] [--worktree] [--persistent] [--stdin] [--json]
 
   -p, --print   Run one request without the interactive terminal and print the answer to stdout; progress goes to
                 stderr. Anything that would ask for approval is refused, except with --yolo.
@@ -9,6 +9,8 @@ export const USAGE = `Usage: minagent [--plan | --yolo]
   --json        Print a JSON object instead of the answer text.
   --plan        Start in plan mode.
   --yolo        Start in YOLO mode: nothing asks for approval.
+  --worktree    Work on a copy of the Git repository; review the changes with /worktree before applying them.
+                With -p, the copy and a patch are kept and nothing is applied.
   --persistent  With -p, treat the request as a goal and keep working until it is met.
   -h, --help    Show this help.
 
@@ -25,6 +27,7 @@ export function parseCommandLine(argv) {
 			json: { type: "boolean", default: false },
 			plan: { type: "boolean", default: false },
 			yolo: { type: "boolean", default: false },
+			worktree: { type: "boolean", default: false },
 			persistent: { type: "boolean", default: false },
 			help: { type: "boolean", short: "h", default: false },
 		},

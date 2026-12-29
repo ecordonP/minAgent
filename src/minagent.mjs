@@ -34,6 +34,7 @@ import { createConversation } from "./conversation.mjs";
 import { createTodoList, formatTodos } from "./todos.mjs";
 import { GOAL_INSTRUCTIONS, runPersistentGoal } from "./persistent.mjs";
 import { runVerification } from "./verification.mjs";
+import { createWorktree } from "./worktree.mjs";
 import { setLanguage, t } from "./i18n.mjs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -50,6 +51,10 @@ const appDirectory = dirname(fileURLToPath(import.meta.url));
 const sessionMetrics = createSessionMetrics();
 let applicationRoot;
 let rootDirectory;
+// The directory MinAgent was started from. It differs from rootDirectory only with --worktree, and it identifies the
+// saved sessions and the input history.
+let projectDirectory;
+let worktree = null;
 let workspaceName;
 let endpoint;
 let apiKey;
@@ -206,6 +211,12 @@ async function initializeConfiguration() {
 		verifyRetries,
 	} = config);
 	setLanguage(config.uiLanguage);
+	projectDirectory = rootDirectory;
+	if (commandLine.worktree) {
+		worktree = await createWorktree({ projectDirectory, baseDirectory: join(applicationRoot, ".minagent", "worktrees") });
+		rootDirectory = worktree.rootDirectory;
+		pendingModelNotes.push("The workspace is a separate Git worktree of the user's project; the user reviews your changes before they reach it. Files ignored by Git, such as installed dependencies or .env, are not in it.");
+	}
 	configuredInputModalities = inputModalities;
 	contextWindowLimit = config.contextWindowLimit;
 	conversation.applyContextWindow(config.contextWindow);
@@ -221,7 +232,7 @@ async function initializeConfiguration() {
 	mcpConfigPath = join(applicationRoot, ".minagent", "mcp.json");
 	workspaceAccess = createWorkspaceAccess(rootDirectory, workspaceName, workspaceListLimit);
 	openAiClient = createOpenAiClient({ endpoint, apiKey, model, tools, requestFields: { ...sampling, chat_template_kwargs: thinkingRequestField(thinkingMode) } });
-	sessionStore = createSessionStore({ baseDirectory: join(applicationRoot, ".minagent", "sessions"), rootDirectory });
+	sessionStore = createSessionStore({ baseDirectory: join(applicationRoot, ".minagent", "sessions"), rootDirectory: projectDirectory });
 	currentSession = sessionStore.create();
 	checkpoints = createCheckpointStore({ workspaceAccess });
 	readTracker = createReadTracker({ workspaceAccess });
@@ -394,7 +405,7 @@ function printStartupPanel() {
 		[t("panel.input"), inputModalities.join(" · ")],
 		[t("panel.terminal"), terminalModeLabel()],
 		[t("panel.mode"), modeLabel()],
-		[t("panel.workspace"), workspaceName],
+		[t("panel.workspace"), worktree ? t("panel.worktree", { name: workspaceName }) : workspaceName],
 	];
 	if (verifyCommand) rows.push([t("panel.verify"), verifyCommand]);
 	if (skillsMode !== "off" || mcpMode !== "off") {
@@ -494,6 +505,11 @@ const slashCommands = [
 		name: "mode",
 		descriptionKey: "command.mode",
 		run: (argument) => setAgentMode(argument),
+	},
+	{
+		name: "worktree",
+		descriptionKey: "command.worktree",
+		run: (argument) => manageWorktree(argument.toLowerCase()),
 	},
 	{
 		name: "persistent",
@@ -1396,6 +1412,85 @@ async function runUserTurn(input, { fileReferences = [], extraText = "", persist
 	}
 }
 
+const WORKTREE_DIFF_LINES = 200;
+
+async function manageWorktree(action) {
+	print("");
+	if (!worktree || !["", "apply", "discard"].includes(action)) {
+		uiPrint(uiText(t(worktree ? "worktree.usage" : "worktree.off"), "warning"));
+		return;
+	}
+	const changes = await worktree.changes();
+	if (changes.files.length === 0) {
+		uiPrint(uiText(t("worktree.none"), "muted"));
+		printIgnoredFiles(changes);
+	} else if (action === "apply") {
+		await worktree.apply();
+		uiPrint(uiText(t("worktree.applied", { count: changes.files.length }), "added"));
+		printIgnoredFiles(changes);
+	} else if (action === "discard") {
+		await worktree.discard();
+		pendingModelNotes.push(`The user discarded your changes to: ${changes.files.slice(0, 50).join(", ")}. Reread files before relying on or editing them.`);
+		uiPrint(uiText(t("worktree.discarded"), "warning"));
+	} else {
+		printWorktreeChanges(changes);
+		uiPrint(uiText(t("worktree.help"), "muted"));
+	}
+}
+
+function printWorktreeChanges(changes) {
+	uiPrint(uiText(t("worktree.title"), "magenta", true));
+	for (const line of changes.stat.split("\n")) uiPrint(uiText(line, "pale"));
+	const lines = changes.text.split(/\r?\n/);
+	for (const line of lines.slice(0, WORKTREE_DIFF_LINES)) {
+		uiPrint(uiText(line, line.startsWith("+") ? "added" : line.startsWith("-") ? "error" : line.startsWith("@@") ? "cyan" : "muted"));
+	}
+	if (lines.length > WORKTREE_DIFF_LINES) uiPrint(uiText(t("worktree.more", { count: lines.length - WORKTREE_DIFF_LINES, path: worktree.path }), "muted"));
+	printIgnoredFiles(changes);
+}
+
+function printIgnoredFiles({ ignored }) {
+	if (ignored.length === 0) return;
+	const files = `${ignored.slice(0, 10).join(", ")}${ignored.length > 10 ? `, … (${ignored.length})` : ""}`;
+	uiPrint(uiText(t("worktree.ignored", { files }), "warning"));
+}
+
+// On exit with pending changes: applies them, or returns true when the user gives up the copy. Any other answer, or
+// none, keeps it.
+async function confirmWorktreeExit(terminal) {
+	if (!worktree) return false;
+	const changes = await worktree.changes();
+	if (changes.files.length === 0 && changes.ignored.length === 0) return true;
+	print("");
+	if (changes.files.length > 0) printWorktreeChanges(changes);
+	else printIgnoredFiles(changes);
+	const answer = (await terminal.question(t("worktree.exitQuestion"))).trim().toLowerCase();
+	if (["d", "discard", "descartar"].includes(answer)) return true;
+	if (!["a", "apply", "aplicar"].includes(answer)) return false;
+	if (changes.files.length > 0) await worktree.apply();
+	uiPrint(uiText(t("worktree.applied", { count: changes.files.length }), "added"));
+	return true;
+}
+
+// Removes the worktree, or keeps it with a patch and says where they are. Runs after the MCP servers, which may use
+// the folder, have closed.
+async function finishWorktree(remove) {
+	if (!worktree) return;
+	try {
+		const changes = remove ? null : await worktree.changes();
+		if (!changes || (changes.files.length === 0 && changes.ignored.length === 0)) {
+			await worktree.remove();
+			return;
+		}
+		print("");
+		uiPrint(uiText(t("worktree.kept", { path: worktree.path }), "warning"));
+		if (changes.files.length > 0) uiPrint(uiText(t("worktree.keptPatch", { patch: await worktree.savePatch() }), "pale"));
+		uiPrint(uiText(t("worktree.keptRemove", { path: worktree.path }), "muted"));
+	} catch (error) {
+		printError(`${error.message} (${worktree.path})`);
+	}
+}
+
 // /persistent: works on a goal until it is met, blocked, or stopped; approvals apply as in any turn.
 async function pursueGoal(argument) {
 	const goal = argument || unfinishedGoal;
@@ -1442,9 +1537,15 @@ async function runHeadless() {
 	}
 	await saveCurrentSession();
 	const { promptTokens, completionTokens } = sessionMetrics.snapshot();
+	let worktreeResult;
+	if (worktree) {
+		const { files } = await worktree.changes();
+		worktreeResult = { files, ...(files.length > 0 ? { path: worktree.path, patch: await worktree.savePatch() } : {}) };
+	}
 	writeHeadlessResult({
 		ok: !failure, answer: answer ?? "", error: failure, model: modelLabel(), sessionId: currentSession.id,
 		promptTokens, completionTokens, durationMs: Math.round(performance.now() - startedAt),
+		worktree: worktreeResult,
 	});
 	process.exitCode = stopped ? 130 : failure ? 1 : 0;
 }
@@ -1462,8 +1563,9 @@ function assertInteractiveTerminal() {
 }
 
 async function main() {
-	await initializeConfiguration();
 	if (!commandLine.print) assertInteractiveTerminal();
+	await initializeConfiguration();
+	let removeWorktree = false;
 	try {
 		const featureWarnings = await initializeOptionalFeatures();
 		featureWarnings.push(...await reconcileContextWindow());
@@ -1475,7 +1577,7 @@ async function main() {
 			return;
 		}
 		// Up/Down at the prompt recall earlier inputs, also from previous runs in this workspace.
-		const inputHistory = createInputHistory(join(applicationRoot, ".minagent", "history", `${workspaceKey(rootDirectory)}.json`));
+		const inputHistory = createInputHistory(join(applicationRoot, ".minagent", "history", `${workspaceKey(projectDirectory)}.json`));
 		const terminal = createInterface({
 			input: stdin,
 			output: stdout,
@@ -1693,6 +1795,12 @@ async function main() {
 				}
 				await saveCurrentSession();
 			}
+			try {
+				removeWorktree = await confirmWorktreeExit(terminal);
+			} catch (error) {
+				// A closed terminal (Ctrl+C) cannot answer, and changes that do not apply must not be lost: keep the copy.
+				if (error?.code !== "ERR_USE_AFTER_CLOSE" && error?.name !== "AbortError") printError(error);
+			}
 		} finally {
 			disableBracketedPaste();
 			process.removeListener("exit", disableBracketedPaste);
@@ -1703,6 +1811,7 @@ async function main() {
 		}
 	} finally {
 		await mcpConnections.close();
+		await finishWorktree(removeWorktree);
 	}
 }
 

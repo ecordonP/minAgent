@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,12 +14,13 @@ const sourceDirectory = fileURLToPath(new URL("../src", import.meta.url));
 
 // Runs a copy of MinAgent, so the test never reads the real .env or writes to the real .minagent/.
 // replies: one { text } or { tool, args } per model request.
-async function runMinAgent(t, args, { replies = [], input = "", env = {}, files = {} } = {}) {
+async function runMinAgent(t, args, { replies = [], input = "", env = {}, files = {}, setup = () => {} } = {}) {
 	const root = await mkdtemp(join(tmpdir(), "minagent-headless-test-"));
 	const workspace = join(root, "workspace");
 	await mkdir(workspace);
 	await cp(sourceDirectory, join(root, "src"), { recursive: true });
 	for (const [name, content] of Object.entries(files)) await writeFile(join(workspace, name), content);
+	setup(workspace);
 	const requests = [];
 	const server = createServer(async (request, response) => {
 		let body = "";
@@ -160,4 +161,30 @@ test("a persistent goal ends when blocked, stalled, out of turns, denied, or sto
 	const [status, count, notes] = await run([{ answer: "GOAL COMPLETED", verificationFailed: true }, { answer: "GOAL COMPLETED" }, { answer: "wait" }, { answer: "GOAL COMPLETED" }]);
 	assert.deepEqual([status, count], ["completed", 5], "a failed check or a withdrawn claim needs a new confirmation");
 	assert.match(notes[1], /verification command still fails/);
+});
+
+test("-p --worktree leaves the project alone and returns a patch that applies", async (t) => {
+	const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"] }).toString();
+	const replies = [{ tool: "read_file", args: { path: "a.txt" } }, { tool: "write_file", args: { path: "a.txt", content: "changed\n" } }, { text: "Done." }];
+	const setup = (workspace) => {
+		git(workspace, "init", "-q");
+		git(workspace, "add", "-A");
+		git(workspace, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "first");
+	};
+	const [run, unchanged, noRepository] = await Promise.all([
+		runMinAgent(t, ["-p", "go", "--worktree", "--json"], { files: { "a.txt": "original\n" }, setup, replies }),
+		runMinAgent(t, ["-p", "go", "--worktree", "--json"], { files: { "a.txt": "original\n" }, setup, replies: [{ text: "Nothing to do." }] }),
+		runMinAgent(t, ["-p", "go", "--worktree", "--json"], { env: { GIT_CEILING_DIRECTORIES: tmpdir() } }),
+	]);
+	assert.equal(run.exitCode, 0, run.stderr);
+	assert.equal(await readFile(join(run.workspace, "a.txt"), "utf8"), "original\n");
+	const { worktree } = JSON.parse(run.stdout);
+	assert.deepEqual(worktree.files, ["a.txt"]);
+	git(run.workspace, "apply", worktree.patch);
+	assert.equal((await readFile(join(run.workspace, "a.txt"), "utf8")).trimEnd(), "changed");
+	assert.deepEqual(JSON.parse(unchanged.stdout).worktree, { files: [] });
+	assert.equal(git(unchanged.workspace, "worktree", "list").trim().split("\n").length, 1, "an unused copy is removed");
+	assert.equal(noRepository.exitCode, 1);
+	assert.match(JSON.parse(noRepository.stdout).error, /needs a Git repository/);
+	await assert.rejects(access(join(noRepository.workspace, "..", ".minagent", "worktrees")), { code: "ENOENT" });
 });

@@ -15,7 +15,8 @@ MinAgent/
 ├── minagent.cmd / .ps1     # Windows launchers
 ├── src/
 │   ├── minagent.mjs        # Entry point: TUI, slash commands, tool dispatch
-│   ├── cli.mjs             # Command-line options (-p, --json, --stdin, --plan, --yolo, --persistent)
+│   ├── cli.mjs             # Command-line options (-p, --json, --stdin, --plan, --yolo, --persistent, --worktree)
+│   ├── worktree.mjs        # createWorktree(): isolated Git copy, its changes, apply, discard
 │   ├── persistent.mjs      # runPersistentGoal(): continue a goal until completed, blocked, or stopped
 │   ├── ui.mjs              # Terminal presentation: colors, bubbles, panels, tool headers, diffs, autocomplete panel
 │   ├── change-view.mjs     # Ctrl+O change view and tool-result display
@@ -57,6 +58,7 @@ MinAgent/
 └── tests/
     ├── agent.test.mjs
     ├── core.test.mjs
+    ├── worktree.test.mjs   # Real Git repositories in temporary folders
     ├── headless.test.mjs   # Runs a copy of the whole app with -p against a local fake endpoint
     └── mcp.test.mjs
 ```
@@ -95,6 +97,7 @@ MinAgent/
 - Plan handoff: successful `write_plan` calls are recorded in `plansWrittenInPlanMode`; the switch-to-build note in `prepareUserMessage()` names them, then the set is cleared (also by `/new`).
 - Headless (`-p`): the module-level `stdout` in `minagent.mjs` is stderr, so all interface output goes there; only `writeHeadlessResult()` writes to `processStdout`. `runHeadless()` and the prompt loop share `runUserTurn()`. `interactiveTerminal` stays undefined, so every approval throws and becomes a tool error.
 - YOLO: `agentMode` `yolo` offers the build tools (`modelMode()` hides it from the model) and `isYolo` in `createApprovals()` plus `effectiveTerminalMode()` skip every question. `Tab` never enters it.
+- `--worktree`: `rootDirectory` is the copy and `projectDirectory` the real folder (sessions and history use the latter). `snapshot()` records files through a temporary index as an unreferenced commit; changes are the diff between two snapshots. `finishWorktree()` runs after the MCP servers close, because an open folder cannot be removed on Windows.
 - Persistent goals: `runUserTurn(goal, { persistent: true })` loops `requestAssistantTurn()` through `runPersistentGoal()`, one `conversation.startTurn()` per answer (so earlier results can be pruned) inside one checkpoint group. The goal is repeated in every note because compaction may drop the first message.
 - Slash commands live in one registry, `slashCommands`: `{ name, aliases?, description, run(argument, input) }`. `run` may return `{ exit: true }` or `{ newConversation: true }`. Autocomplete, the `/` menu, and dispatch in `main()` all read it; add a command only there. `/name` with an unknown name prints a warning; `/path/like/this` is sent to the model.
 
@@ -140,6 +143,7 @@ MinAgent/
 | `/model [id\|number]`, `/models` | Show the current model and the endpoint's `/models` list, or switch model for this process |
 | `/skills` | Loaded skills, searched directories, and skill warnings (or how to enable skills) |
 | `/mcp` | MCP servers with transport, status and error, their tools, "always" approvals, and warnings |
+| `/worktree [apply\|discard]` | With `--worktree`: show, apply, or discard the changes |
 | `/persistent [goal]` | Work on a goal until it is met, or resume the last unfinished one |
 | `/mode [build\|plan\|yolo]` | YOLO is build without approval questions. Build offers every configured tool; plan only reads the workspace and reads/writes `plans/*.md`. `Tab` toggles |
 | `/think [on\|off\|auto]` | Show or change the thinking mode; also shows sampling values |

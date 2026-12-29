@@ -11,6 +11,9 @@
 # Prompt history.
 .minagent/history/
 
+# Copies made by --worktree.
+.minagent/worktrees/
+
 # Runtime and editor files
 node_modules/
 *.log
