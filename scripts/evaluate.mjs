@@ -2,13 +2,15 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfiguration } from "../src/config.mjs";
 import { evaluateModel, evaluationTasks } from "../src/evaluation.mjs";
+import { hardEvaluationTasks } from "../src/evaluation-hard-tasks.mjs";
 import { createOpenAiClient } from "../src/openai.mjs";
 import { BUILTIN_TOOLS } from "../src/tools.mjs";
 
-const usage = `Usage: node scripts/evaluate.mjs --live [--task name[,name...]]
+const usage = `Usage: node scripts/evaluate.mjs --live [--hard | --task name[,name...]]
 Runs ${evaluationTasks.length} small tasks against the endpoint configured in the MinAgent .env, each in its own temporary
 workspace, and prints JSON metrics. It sends real requests; no files of your projects are read or changed.
 Tasks that use the terminal run the model's commands without asking, only in that workspace unless a program leaves it.
+--hard runs only the harder tasks: ${hardEvaluationTasks.map((task) => task.name).join(", ")}.
 Tasks: ${evaluationTasks.map((task) => task.name).join(", ")}`;
 
 const argv = process.argv.slice(2);
@@ -22,7 +24,7 @@ if (!argv.includes("--live")) {
 		console.error(`Unknown task: ${unknown.join(", ")}\n\n${usage}`);
 		process.exit(2);
 	}
-	const tasks = names.length > 0 ? evaluationTasks.filter((task) => names.includes(task.name)) : evaluationTasks;
+	const tasks = names.length > 0 ? evaluationTasks.filter((task) => names.includes(task.name)) : argv.includes("--hard") ? hardEvaluationTasks : evaluationTasks;
 	const config = await loadConfiguration({ appDirectory: join(dirname(fileURLToPath(import.meta.url)), "..", "src") });
 	const thinking = config.thinkingMode === "auto" ? undefined : { enable_thinking: config.thinkingMode === "on" };
 	const client = createOpenAiClient({

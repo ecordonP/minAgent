@@ -32,6 +32,7 @@ MinAgent/
 │   ├── activity.mjs        # Self-updating activity line while a request has no visible output
 │   ├── read-tracker.mjs    # Repeated read_file detection and read evidence before edits/writes
 │   ├── evaluation.mjs      # evaluateModel(): fixed tasks in temporary workspaces, JSON metrics
+│   ├── evaluation-hard-tasks.mjs # Harder tasks, checked with code hidden from the model
 │   ├── config.mjs          # .env loading and validation
 │   ├── workspace.mjs       # Workspace boundaries, file tools, search_files, inventory, AGENTS.md loading
 │   ├── openai.mjs          # SSE client, tool-call reassembly, reasoning deltas, one-hour timeout
@@ -218,7 +219,7 @@ Sessions are saved to `.minagent/sessions/<workspace hash>/<id>.json` in the ins
 - Tests use `node:test` and `node:assert/strict`, create temporary workspaces with `mkdtemp`, and fake SSE streams with `ReadableStream`, `Response`, or a local `node:http` server.
 - `tests/agent.test.mjs` drives `runAgentTurn()` end to end: a local HTTP server streams scripted tool calls (arguments split across chunks), real workspace tools run, and the test checks files, message order, and requests. New loop behavior belongs there; pass `fetchImplementation` to `createOpenAiClient()` for HTTP-level cases.
 - The symbolic-link test is skipped on hosts that cannot create symlinks.
-- `node scripts/evaluate.mjs --live [--task name,...]` sends real requests to the configured endpoint (never part of `node --test`). A new task in `evaluationTasks` needs `name`, `mode` (`build`/`plan`), `request`, `files`, and `check(root, answer)`; `terminal: true` offers `run_terminal`; `externalChange` rewrites a file after its first `read_file`.
+- `node scripts/evaluate.mjs --live [--hard | --task name,...]` sends real requests to the configured endpoint (never part of `node --test`). A new task in `evaluationTasks` needs `name`, `mode` (`build`/`plan`), `request`, `files`, and `check(root, answer)`; `terminal: true` offers `run_terminal`; `externalChange` rewrites a file after its first `read_file`.
 
 ## Relevant Checks
 

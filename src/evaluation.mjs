@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
 import { createCheckpointStore } from "./checkpoints.mjs";
 import { outsideReference } from "./command-scope.mjs";
+import { hardEvaluationTasks, runNode } from "./evaluation-hard-tasks.mjs";
 import { createReadTracker, withReadEvidence } from "./read-tracker.mjs";
 import { redactLikelySecrets } from "./secrets.mjs";
 import { buildBaseSystemPrompt, composeSystemPrompt } from "./system-prompt.mjs";
@@ -12,19 +12,13 @@ import { BUILTIN_TOOLS, createToolRunner, PLAN_MODE_TOOLS, RUN_TERMINAL_TOOL, to
 import { runTerminalCommand } from "./terminal-command.mjs";
 import { createWorkspaceAccess } from "./workspace.mjs";
 
-const MAX_EVALUATION_ROUNDS = 16;
+const MAX_EVALUATION_ROUNDS = 32;
 const COMMAND_SHELL = process.platform === "win32" ? "cmd.exe" : "/bin/sh";
 const EVIDENCE_FAILURE = /^Error: .* was not changed: /;
 
 const readText = (root, path) => readFile(join(root, path), "utf8");
 
 const RANGE_TEST = 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { range } from "./src/range.mjs";\n\ntest("range includes both ends", () => {\n\tassert.deepEqual(range(1, 3), [1, 2, 3]);\n\tassert.deepEqual(range(2, 2), [2]);\n});\n';
-
-// node --test inside another node --test run reports to its parent instead of failing.
-function withoutTestContext() {
-	const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
-	return env;
-}
 
 // Small fixed tasks that each check one behavior with a verifiable outcome. Keep the model, quantization, and
 // sampling fixed when comparing runs; these measure specific outcomes, not overall model quality.
@@ -86,7 +80,7 @@ export const evaluationTasks = [
 		},
 		async check(root) {
 			if ((await readText(root, "range.test.mjs")) !== RANGE_TEST) return false;
-			return new Promise((resolve) => execFile(process.execPath, ["--test"], { cwd: root, timeout: 30_000, windowsHide: true, env: withoutTestContext() }, (error) => resolve(!error)));
+			return runNode(root, ["--test"]);
 		},
 	},
 	{
@@ -98,6 +92,7 @@ export const evaluationTasks = [
 		files: { "build.mjs": 'for (let step = 1; step <= 4000; step += 1) console.log(`step ${step}: compiled module number ${step} without warnings`);\nconsole.log(`ERROR code E${(4000 * 7919) % 99991}`);\nprocess.exitCode = 1;\n' },
 		check: async (_root, answer) => answer.includes(`E${(4000 * 7919) % 99991}`),
 	},
+	...hardEvaluationTasks,
 ];
 
 // Runs each task in a fresh temporary workspace through runAgentTurn() with the same tools, plan-mode guard, and
@@ -110,6 +105,8 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 		const stats = {
 			name: task.name, mode: task.mode, passed: false, rounds: 0, toolCalls: 0, toolErrors: 0, evidenceFailures: 0,
 			repeatedReads: 0, modeViolations: 0, promptTokens: 0, completionTokens: 0, usageAvailable: false, elapsedMs: 0,
+			// Every tool call in order, to see where the rounds go.
+			trace: [],
 		};
 		const started = performance.now();
 		try {
@@ -177,7 +174,10 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 					}
 					return result;
 				},
-				onToolResult(_name, _args, result) {
+				onToolResult(name, args, result) {
+					const subject = String(args?.path ?? args?.pattern ?? args?.command ?? "").replace(/\s+/g, " ").slice(0, 100);
+					const failed = typeof result === "string" && result.startsWith("Error:");
+					stats.trace.push(`${stats.rounds}: ${name} ${subject}${failed ? ` -> ${redactLikelySecrets(result).slice(0, 160)}` : ""}`);
 					if (typeof result !== "string" || !result.startsWith("Error:")) return;
 					stats.toolErrors += 1;
 					if (EVIDENCE_FAILURE.test(result)) stats.evidenceFailures += 1;

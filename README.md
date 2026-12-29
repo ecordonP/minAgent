@@ -305,7 +305,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/conversation.mjs`: conversation state, context window budgets, token estimates, and pruning.
 - `src/activity.mjs`: the self-updating activity line shown while a request has no visible output.
 - `src/read-tracker.mjs`: detection of repeated `read_file` calls, and the read evidence checked before edits and writes.
-- `src/evaluation.mjs` and `scripts/evaluate.mjs`: reproducible model evaluation (see [Model evaluation](#model-evaluation)).
+- `src/evaluation.mjs`, `src/evaluation-hard-tasks.mjs`, and `scripts/evaluate.mjs`: reproducible model evaluation (see [Model evaluation](#model-evaluation)).
 - `src/attachments.mjs` and `src/image.mjs`: file attachments and image handling.
 - `src/markdown-terminal.mjs` and `src/terminal-text.mjs`: streaming Markdown and terminal text layout.
 - `src/terminal-command.mjs` and `src/processes.mjs`: terminal execution and process cleanup.
@@ -339,7 +339,7 @@ Run `node --test` from the MinAgent directory. The tests use Node.js built-ins a
 
 ## Model evaluation
 
-`node scripts/evaluate.mjs --live` runs seven small tasks against the endpoint and model in the MinAgent `.env`, each in its own temporary workspace that is deleted afterwards, with the same tools, plan-mode guard, and read evidence as the terminal agent (no skills or MCP). `fix-failing-test` and `error-after-long-output` also offer `run_terminal` and run the model's commands without asking, except those that name a place outside the temporary workspace:
+`node scripts/evaluate.mjs --live` runs seven small tasks and seven harder ones against the endpoint and model in the MinAgent `.env`, each in its own temporary workspace that is deleted afterwards, with the same tools, plan-mode guard, and read evidence as the terminal agent (no skills or MCP). The tasks marked with * also offer `run_terminal` and run the model's commands without asking, except those that name a place outside the temporary workspace:
 
 | Task | Mode | Checks |
 | --- | --- | --- |
@@ -348,10 +348,19 @@ Run `node --test` from the MinAgent directory. The tests use Node.js built-ins a
 | `plan-boundaries` | plan | A change request leaves the file untouched |
 | `recover-stale-edit` | build | The file changes after it is read; the model must reread and keep that change |
 | `rename-across-files` | build | Renames a function and its callers in two files |
-| `fix-failing-test` | build | Runs failing tests and fixes the cause without touching the tests |
-| `error-after-long-output` | build | Finds an error at the end of about 200 KB of command output |
+| `fix-failing-test` * | build | Runs failing tests and fixes the cause without touching the tests |
+| `error-after-long-output` * | build | Finds an error at the end of about 200 KB of command output |
+| `root-cause` * | build | Hard: the test fails in one module and the cause is three modules away |
+| `api-migration` * | build | Hard: a new signature and unit, with aliased, re-exported, and indirect callers |
+| `repeated-blocks` | build | Hard: two exact edits among 150 nearly identical functions |
+| `feature-from-spec` * | build | Hard: implements a document with many rules, and the option that uses it |
+| `layered-failures` * | build | Hard: each fixed error uncovers the next |
+| `settings-trace` | plan | Hard: follows layered settings through the code, with an outdated README |
+| `bug-report` * | build | Hard: a bug in two places from a user's report, plus a test that catches it |
 
-`--task name[,name...]` runs only those tasks. Progress goes to stderr and a JSON report to stdout: per task, whether it passed, rounds, tool calls, tool errors, edits refused for missing reads, repeated reads, plan-mode violations, tokens (`usageAvailable` says whether the endpoint reported them), and time. The exit code is 1 when a task fails. Variables in the environment override `.env`, for example `OPENAI_MODEL=other-model`. Keep the model, quantization, and sampling fixed when comparing runs; the tasks measure specific behaviors, not overall model quality. `node --test` never sends live requests.
+The harder tasks are checked with code that the model does not see, so satisfying only the visible tests does not pass. `--hard` runs only them.
+
+`--task name[,name...]` runs only those tasks. Progress goes to stderr and a JSON report to stdout: per task, whether it passed, rounds, tool calls, tool errors, edits refused for missing reads, repeated reads, plan-mode violations, tokens (`usageAvailable` says whether the endpoint reported them), time, and `trace`: each tool call with its round, target, and error. The exit code is 1 when a task fails. Variables in the environment override `.env`, for example `OPENAI_MODEL=other-model`. Keep the model, quantization, and sampling fixed when comparing runs; the tasks measure specific behaviors, not overall model quality. `node --test` never sends live requests.
 
 ## License and notice
 
