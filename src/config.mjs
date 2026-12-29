@@ -63,10 +63,13 @@ export function chooseContextWindow({ limit = null, serverContext = null, errorC
 	return size;
 }
 
-// The reserve leaves room for the response: at least OPENAI_MAX_TOKENS when set, but never over half of the window.
-export function compactionBudgets(contextWindow, maxOutputTokens = 0) {
+// Automatic compaction runs once the context passes this share of the window.
+const COMPACTION_CONTEXT_RATIO = 0.85;
+
+export function compactionBudgets(contextWindow) {
 	return {
-		compactionReserveTokens: Math.max(Math.min(16384, Math.floor(contextWindow / 8)), Math.min(maxOutputTokens, Math.floor(contextWindow / 2))),
+		compactionThresholdTokens: Math.floor(contextWindow * COMPACTION_CONTEXT_RATIO),
+		compactionReserveTokens: Math.min(16384, Math.floor(contextWindow / 8)),
 		compactionKeepRecentTokens: Math.min(20000, Math.floor(contextWindow / 8)),
 	};
 }
@@ -209,7 +212,6 @@ export async function loadConfiguration({ appDirectory, cwd = process.cwd(), env
 	const contextWindow = chooseContextWindow({ limit: contextWindowLimit });
 	const inputModalities = parseInputModalities(env.OPENAI_INPUT);
 	const terminalMode = parseTerminalMode(env.TERMINAL_MODE || "ask");
-	const sampling = parseSamplingSettings(env);
 	return {
 		appDirectory,
 		applicationRoot,
@@ -221,7 +223,7 @@ export async function loadConfiguration({ appDirectory, cwd = process.cwd(), env
 		contextWindow,
 		contextWindowLimit,
 		inputModalities,
-		...compactionBudgets(contextWindow, sampling.max_tokens),
+		...compactionBudgets(contextWindow),
 		workspaceListLimit: parseDirectoryEntryLimit(env.WORKSPACE_LIST_LIMIT),
 		terminalMode,
 		terminalCommandShell: process.platform === "win32" ? (env.ComSpec?.trim() || "cmd.exe") : "/bin/sh",
@@ -229,7 +231,7 @@ export async function loadConfiguration({ appDirectory, cwd = process.cwd(), env
 		showReasoning: parseBooleanSetting(env.OPENAI_SHOW_REASONING, "OPENAI_SHOW_REASONING", false),
 		mcpMode: parseFeatureMode(env, "MCP_MODE", "MCP_ENABLED", "ask"),
 		maxToolRounds: parseToolRoundLimit(env.MAX_TOOL_ROUNDS),
-		sampling,
+		sampling: parseSamplingSettings(env),
 		thinkingMode: parseThinkingMode(env.OPENAI_THINKING),
 		editMode: parseEditMode(env.EDIT_MODE),
 		verifyCommand: env.VERIFY_COMMAND?.trim() ?? "",

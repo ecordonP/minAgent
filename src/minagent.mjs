@@ -163,10 +163,7 @@ function activeTools() {
 let baseSystemPromptSections = [];
 let currentSystemPromptSections = [];
 // Messages, compacted summary, context window, and token calibration (conversation.mjs).
-const conversation = createConversation({
-	toolTokens: () => estimateTextTokens(JSON.stringify(activeTools())),
-	maxOutputTokens: () => sampling?.max_tokens,
-});
+const conversation = createConversation({ toolTokens: () => estimateTextTokens(JSON.stringify(activeTools())) });
 const { messages, budget } = conversation;
 
 async function initializeConfiguration() {
@@ -1035,8 +1032,10 @@ async function startNewConversation() {
 	uiPrint(uiText(t("session.newReady"), "cyan", true));
 }
 
-async function compactAutomaticallyIfNeeded(signal, { force = false } = {}) {
-	const threshold = budget.contextWindow - budget.compactionReserveTokens;
+// Runs between actions: before each model request, once the previous tools have finished, and after the final answer
+// (turnFinished), so the next message starts with room.
+async function compactAutomaticallyIfNeeded(signal, { force = false, turnFinished = false } = {}) {
+	const threshold = budget.compactionThresholdTokens;
 	const fixedContextTokens = conversation.fixedTokens();
 	if (fixedContextTokens >= threshold) {
 		const fixedContextParts = [];
@@ -1066,7 +1065,7 @@ async function compactAutomaticallyIfNeeded(signal, { force = false } = {}) {
 	uiPrint(uiText(t("compact.summarizing"), "muted"));
 	const summary = await generateCompactionSummary(conversationMessages.slice(0, cutIndex), conversation.compactedSummary, "", t("compact.automatic"), signal);
 	const recentMessages = conversationMessages.slice(cutIndex);
-	replaceConversation(recentMessages, summary, { continuingTurn: true });
+	replaceConversation(recentMessages, summary, { continuingTurn: !turnFinished });
 	const excessTokens = estimateCurrentContextTokens() - threshold;
 	const shortened = excessTokens > 0 ? shortenToolResults(messages, excessTokens) : 0;
 	if (shortened > 0) uiPrint(uiText(t("compact.shortened", { count: shortened }), "muted"));
@@ -1165,6 +1164,15 @@ async function requestStreamedCompletion(signal, options = {}) {
 	try {
 		return await requestStreamedCompletionOnce(signal, options);
 	} catch (error) {
+		// The response filled the rest of the context: make room before runAgentTurn() asks for it again.
+		if (error?.outputLimitExceeded && !signal?.aborted && error.promptTokens + error.completionTokens >= budget.contextWindow * 0.98) {
+			try {
+				await compactAutomaticallyIfNeeded(signal, { force: true });
+			} catch (compactionError) {
+				// With nothing to compact, the retry still asks for a shorter response.
+				if (signal?.aborted) throw compactionError;
+			}
+		}
 		if (!error?.contextLimitExceeded || signal?.aborted) throw error;
 		uiPrint(uiText(t("compact.retrying"), "warning"));
 		await compactAutomaticallyIfNeeded(signal, { force: true });
@@ -1532,7 +1540,10 @@ async function main() {
 					checkpoints.beginTurn(input);
 					try {
 						await runInterruptibleModelOperation(
-							(signal) => requestAssistantTurn(signal),
+							async (signal) => {
+								await requestAssistantTurn(signal);
+								if (!signal.aborted) await compactAutomaticallyIfNeeded(signal, { turnFinished: true });
+							},
 							() => uiPrint(uiText(t("turn.stopped"), "warning")),
 						);
 					} finally {

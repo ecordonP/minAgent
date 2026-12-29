@@ -870,11 +870,8 @@ test("reads outside the workspace need approval and are denied without a termina
 	await assert.rejects(runner.executeTool("read_file", { path: other }), /Cannot request outside file approval/);
 });
 
-test("the compaction reserve covers OPENAI_MAX_TOKENS up to half of the window", () => {
-	assert.equal(compactionBudgets(262144, 32768).compactionReserveTokens, 32768);
-	assert.equal(compactionBudgets(32768, 32768).compactionReserveTokens, 16384);
-	assert.equal(compactionBudgets(65536, 1000).compactionReserveTokens, 8192);
-	assert.equal(createConversation({ contextWindow: 262144, maxOutputTokens: () => 32768 }).budget.compactionReserveTokens, 32768);
+test("automatic compaction starts at 85% of any context window", () => {
+	for (const size of [8000, 32768, 100000, 262144]) assert.equal(compactionBudgets(size).compactionThresholdTokens, Math.floor(size * 0.85));
 });
 
 test("oversized results of the current round are shortened, longest first", () => {
@@ -998,9 +995,9 @@ test("system prompt sections follow settings and session state", () => {
 
 test("conversation state calibrates token estimates, prunes past half the window, and resets on replace", () => {
 	const conversation = createConversation({ contextWindow: 65536, toolTokens: () => 100 });
-	assert.deepEqual({ ...conversation.budget }, { contextWindow: 65536, compactionReserveTokens: 8192, compactionKeepRecentTokens: 8192 });
+	assert.deepEqual({ ...conversation.budget }, { contextWindow: 65536, compactionThresholdTokens: 55705, compactionReserveTokens: 8192, compactionKeepRecentTokens: 8192 });
 	conversation.applyContextWindow(262144);
-	assert.deepEqual({ ...conversation.budget }, { contextWindow: 262144, compactionReserveTokens: 16384, compactionKeepRecentTokens: 20000 });
+	assert.deepEqual({ ...conversation.budget }, { contextWindow: 262144, compactionThresholdTokens: 222822, compactionReserveTokens: 16384, compactionKeepRecentTokens: 20000 });
 	conversation.applyContextWindow(1000);
 
 	conversation.setSystemPrompt("s".repeat(30));

@@ -430,6 +430,7 @@ export async function readStreamingResponse(response, onTextDelta, maxResponseBy
 		// runAgentTurn() reads these fields to tell the model what was lost and ask for shorter output.
 		throw Object.assign(new Error("Endpoint stopped at its output token limit; the partial response was discarded."), {
 			outputLimitExceeded: true,
+			promptTokens: Number.isFinite(usage?.prompt_tokens) ? usage.prompt_tokens : undefined,
 			completionTokens: Number.isFinite(usage?.completion_tokens) ? usage.completion_tokens : undefined,
 			discardedToolNames: (message.tool_calls ?? []).map((call) => call.function.name).filter(Boolean),
 		});
