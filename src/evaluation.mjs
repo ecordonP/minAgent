@@ -86,7 +86,11 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 			const toolRunner = createToolRunner({
 				workspaceAccess,
 				checkpoints: createCheckpointStore({ workspaceAccess }),
-				approvals: { editMode: "auto", approveMcpCall: async () => "MCP call denied by the user; it was not executed." },
+				approvals: {
+					editMode: "auto",
+					approveMcpCall: async () => "MCP call denied by the user; it was not executed.",
+					approveOutsideRead: async () => "Permission denied by the user. Files outside the workspace are not available.",
+				},
 				runTerminalCommand: async () => { throw new Error("run_terminal is not available in evaluations."); },
 				getAgentMode: () => task.mode,
 				getInputModalities: () => ["text"],

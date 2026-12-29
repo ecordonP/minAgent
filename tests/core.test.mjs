@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { createWorkspaceAccess } from "../src/workspace.mjs";
-import { parseDirectoryEntryLimit, parseUiLanguage } from "../src/config.mjs";
+import { loadEnvFile, parseDirectoryEntryLimit, parseUiLanguage } from "../src/config.mjs";
 import { collectProjectEssentials } from "../src/init-project.mjs";
 import { createOpenAiClient, modelsEndpoint, readStreamingResponse } from "../src/openai.mjs";
 import { createCheckpointStore } from "../src/checkpoints.mjs";
@@ -726,6 +726,20 @@ test("a running terminal command stops when the signal aborts", { timeout: 15_00
 	});
 	assert.match(result, /Command stopped by the user/);
 	assert.ok(performance.now() - startedAt < 10_000);
+});
+
+test("commands do not inherit variables that come only from the MinAgent .env", async (t) => {
+	const root = await temporaryWorkspace(t);
+	process.env.MINAGENT_TEST_OS = "from-os";
+	t.after(() => {
+		delete process.env.MINAGENT_TEST_OS;
+		delete process.env.MINAGENT_TEST_KEY;
+	});
+	await writeFile(join(root, ".env"), "MINAGENT_TEST_KEY=secret\nMINAGENT_TEST_OS=ignored\n");
+	loadEnvFile(join(root, ".env"));
+	assert.equal(process.env.MINAGENT_TEST_KEY, "secret");
+	const result = await runShellCommand('node -p "[process.env.MINAGENT_TEST_KEY, process.env.MINAGENT_TEST_OS].join()"', { shell: process.platform === "win32" ? "cmd.exe" : "/bin/sh", cwd: root });
+	assert.equal(result.output.trim(), ",from-os");
 });
 
 test("the command time limit holds when a background process keeps the output open", { timeout: 20_000 }, async () => {

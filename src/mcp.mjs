@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
+import { childEnvironment } from "./config.mjs";
 import { terminateProcessTree } from "./processes.mjs";
 
 const MCP_PROTOCOL_VERSION = "2025-11-25";
@@ -356,7 +357,7 @@ class McpStdioClient {
 	async connect() {
 		const launch = resolveStdioSpawn(this.command, this.args, {
 			cwd: this.cwd,
-			env: { ...process.env, ...this.serverEnv },
+			env: { ...childEnvironment(), ...this.serverEnv },
 		});
 		this.child = spawn(launch.command, launch.args, launch.options);
 		this.child.stdout.setEncoding("utf8");

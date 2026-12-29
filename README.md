@@ -12,7 +12,7 @@ The project has no package manager or runtime dependencies. It runs directly wit
 
 ## Configuration
 
-MinAgent reads `.env` from the MinAgent installation directory. Values already present in the operating-system environment take precedence over that file.
+MinAgent reads `.env` from the MinAgent installation directory. Values already present in the operating-system environment take precedence over that file. Commands and stdio MCP servers do not receive the variables that come only from `.env`, such as `OPENAI_API_KEY`; set what an MCP server needs in its own `env`.
 
 Example configuration for a local llama.cpp server:
 
@@ -40,7 +40,7 @@ MCP_MODE=off
 Optional request fields:
 
 - Sampling: `OPENAI_TEMPERATURE` (0-2), `OPENAI_TOP_P` (0-1), `OPENAI_TOP_K` (integer 0-1000), `OPENAI_MIN_P` (0-1), and `OPENAI_PRESENCE_PENALTY` (-2 to 2). Only the values you set are sent; the rest use the endpoint's defaults. Qwen3 recommends temperature 0.6, top_p 0.95, top_k 20, min_p 0 with thinking, and 0.7, 0.8, 20, 0 without it.
-- `OPENAI_MAX_TOKENS` (integer 1-1,000,000): output tokens per response, sent as `max_tokens`. Unset, the server default applies (llama.cpp `-n`/`n_predict`, often 8192), which a large `write_file` or long reasoning can exceed. Compaction and `/init` requests keep their own smaller limits. When a response is cut at the limit, it is discarded (its tool calls do not run); MinAgent warns, tells the model what was lost, and asks for shorter output, such as writing a large file in parts, up to two times per turn before reporting the error.
+- `OPENAI_MAX_TOKENS` (integer 1-1,000,000): output tokens per response, sent as `max_tokens`. Unset, the server default applies (llama.cpp `-n`/`n_predict`, often 8192), which a large `write_file` or long reasoning can exceed. Automatic compaction leaves this much room for the response, up to half of the context window. Compaction and `/init` requests keep their own smaller limits. When a response is cut at the limit, it is discarded (its tool calls do not run); MinAgent warns, tells the model what was lost, and asks for shorter output, such as writing a large file in parts, up to two times per turn before reporting the error.
 - If a thinking model returns its whole answer as reasoning and no final text (Qwen3 on llama.cpp sometimes never closes its reasoning block), MinAgent shows that reasoning as the answer with a warning instead of reporting an empty response. `OPENAI_THINKING=off` avoids it.
 - `OPENAI_THINKING`: `auto` (default) sends nothing; `on` or `off` sends `chat_template_kwargs: { enable_thinking }`, which Qwen3-style chat templates read on llama.cpp, vLLM, and SGLang. `/think` changes it during the session.
 - `cache_prompt: true` is sent automatically when the endpoint answers llama.cpp's `/props`, so the server reuses its KV cache for the unchanged start of the prompt. The workspace inventory is refreshed once per turn rather than before every tool round, so the system prompt stays identical between rounds.
@@ -89,7 +89,7 @@ It can also be started directly:
 node "C:\path\to\MinAgent\src\minagent.mjs"
 ```
 
-The workspace is the directory where the command is launched. `list_directory`, file changes, and files selected through `@` are confined to it. `read_file` and an image path explicitly written in the prompt can read one specifically named file outside it, but cannot list outside directories. Terminal commands and configured MCP servers run with the user's account permissions.
+The workspace is the directory where the command is launched. `list_directory`, file changes, and files selected through `@` are confined to it. `read_file` and an image path explicitly written in the prompt can read one specifically named file outside it, but cannot list outside directories. MinAgent asks before each `read_file` outside the workspace, in every mode; `a` allows that file until exit. Terminal commands and configured MCP servers run with the user's account permissions.
 
 File paths are relative to that directory. To read a file outside it, pass its explicit absolute path or a relative path such as `../notes.txt` to `read_file`; outside directories cannot be listed and other file tools cannot change them. If MinAgent is started in `Test`, use `README.md` for `Test/README.md`. A redundant `Test/README.md` also resolves to the root file when there is no real `Test` subdirectory; if one exists, its paths take precedence. Use `./Test/file.txt` to explicitly target or create a same-named subdirectory. Without such a subdirectory, `Test` alone refers to the workspace root and cannot be read as a file or deleted.
 
@@ -145,7 +145,7 @@ Type `/` to open command autocomplete. Use ↑/↓ to choose a command and Enter
 - `/new`: save the current conversation, clear the screen, and start a new one.
 - `/exit` or `/quit`: close MinAgent.
 
-Compaction also runs automatically as the configured context window fills. The summary preserves file paths, decisions, unresolved work, user preferences, and verification state. It reduces conversation history; the system prompt, workspace guidance, inventory, and tool schemas remain. `/compact` reports both history and total context before and after, and `/context` shows the fixed prompt and tool-schema estimates.
+Compaction also runs automatically as the configured context window fills. If the latest tool results alone do not fit, they are shortened with a note so the model can request smaller parts. The summary preserves file paths, decisions, unresolved work, user preferences, and verification state. It reduces conversation history; the system prompt, workspace guidance, inventory, and tool schemas remain. `/compact` reports both history and total context before and after, and `/context` shows the fixed prompt and tool-schema estimates.
 
 ## Activity line
 

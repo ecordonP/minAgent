@@ -6,8 +6,9 @@ const PRUNE_CONTEXT_RATIO = 0.5;
 
 // Conversation state and token accounting: the message list (system prompt first), the compacted summary, the
 // context window with its compaction budgets, and the endpoint's latest prompt_tokens used to calibrate estimates.
-// toolTokens() returns the estimated size of the tool schemas currently sent.
-export function createConversation({ contextWindow = 0, toolTokens = () => 0 } = {}) {
+// toolTokens() returns the estimated size of the tool schemas currently sent; maxOutputTokens() the configured output
+// limit per response, if any.
+export function createConversation({ contextWindow = 0, toolTokens = () => 0, maxOutputTokens = () => undefined } = {}) {
 	const messages = [{ role: "system", content: "" }];
 	let compactedSummary = "";
 	let currentTurnMessage;
@@ -17,7 +18,7 @@ export function createConversation({ contextWindow = 0, toolTokens = () => 0 } =
 
 	function applyContextWindow(size) {
 		budget.contextWindow = size;
-		Object.assign(budget, compactionBudgets(size));
+		Object.assign(budget, compactionBudgets(size, maxOutputTokens()));
 	}
 	applyContextWindow(contextWindow);
 

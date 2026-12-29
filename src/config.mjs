@@ -2,6 +2,15 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { realpath } from "node:fs/promises";
 
+// Variables that came only from the MinAgent .env, such as OPENAI_API_KEY; see childEnvironment().
+const envFileNames = new Set();
+
+// Environment for commands and MCP servers: without the variables loaded from the MinAgent .env, so they cannot read
+// its API key. Variables set in the operating-system environment are inherited as usual.
+export function childEnvironment() {
+	return Object.fromEntries(Object.entries(process.env).filter(([name]) => !envFileNames.has(name)));
+}
+
 export function loadEnvFile(filePath, target = process.env) {
 	let contents;
 	try {
@@ -23,6 +32,7 @@ export function loadEnvFile(filePath, target = process.env) {
 			value = value.replace(/\s+#.*$/, "").trim();
 		}
 		target[match[1]] = value;
+		if (target === process.env) envFileNames.add(match[1]);
 	}
 }
 
@@ -53,9 +63,10 @@ export function chooseContextWindow({ limit = null, serverContext = null, errorC
 	return size;
 }
 
-export function compactionBudgets(contextWindow) {
+// The reserve leaves room for the response: at least OPENAI_MAX_TOKENS when set, but never over half of the window.
+export function compactionBudgets(contextWindow, maxOutputTokens = 0) {
 	return {
-		compactionReserveTokens: Math.min(16384, Math.floor(contextWindow / 8)),
+		compactionReserveTokens: Math.max(Math.min(16384, Math.floor(contextWindow / 8)), Math.min(maxOutputTokens, Math.floor(contextWindow / 2))),
 		compactionKeepRecentTokens: Math.min(20000, Math.floor(contextWindow / 8)),
 	};
 }
@@ -198,6 +209,7 @@ export async function loadConfiguration({ appDirectory, cwd = process.cwd(), env
 	const contextWindow = chooseContextWindow({ limit: contextWindowLimit });
 	const inputModalities = parseInputModalities(env.OPENAI_INPUT);
 	const terminalMode = parseTerminalMode(env.TERMINAL_MODE || "ask");
+	const sampling = parseSamplingSettings(env);
 	return {
 		appDirectory,
 		applicationRoot,
@@ -209,7 +221,7 @@ export async function loadConfiguration({ appDirectory, cwd = process.cwd(), env
 		contextWindow,
 		contextWindowLimit,
 		inputModalities,
-		...compactionBudgets(contextWindow),
+		...compactionBudgets(contextWindow, sampling.max_tokens),
 		workspaceListLimit: parseDirectoryEntryLimit(env.WORKSPACE_LIST_LIMIT),
 		terminalMode,
 		terminalCommandShell: process.platform === "win32" ? (env.ComSpec?.trim() || "cmd.exe") : "/bin/sh",
@@ -217,7 +229,7 @@ export async function loadConfiguration({ appDirectory, cwd = process.cwd(), env
 		showReasoning: parseBooleanSetting(env.OPENAI_SHOW_REASONING, "OPENAI_SHOW_REASONING", false),
 		mcpMode: parseFeatureMode(env, "MCP_MODE", "MCP_ENABLED", "ask"),
 		maxToolRounds: parseToolRoundLimit(env.MAX_TOOL_ROUNDS),
-		sampling: parseSamplingSettings(env),
+		sampling,
 		thinkingMode: parseThinkingMode(env.OPENAI_THINKING),
 		editMode: parseEditMode(env.EDIT_MODE),
 		verifyCommand: env.VERIFY_COMMAND?.trim() ?? "",

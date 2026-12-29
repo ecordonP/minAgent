@@ -12,6 +12,7 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 	let currentEditMode = editMode;
 	const approvedMcpTools = new Set();
 	const approvedSkills = new Set();
+	const approvedOutsideFiles = new Set();
 	const terminalCommands = new Set();
 
 	function requireTerminal(purpose) {
@@ -81,6 +82,19 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 		return null;
 	}
 
+	// Asks before read_file opens a file outside the workspace, in every mode: file contents could tell the model to
+	// read private files. Returns null when the read may run, or the denial text for the model.
+	async function approveOutsideRead(path) {
+		if (approvedOutsideFiles.has(path)) return null;
+		const terminal = requireTerminal("outside file");
+		print("");
+		uiPrint(`${uiText(t("approve.outsideRequested"), "warning", true)} ${uiText(JSON.stringify(path), "pale")}`);
+		const answer = (await terminal.question(t("approve.outsideQuestion"))).trim().toLowerCase();
+		if (["a", "always", "siempre"].includes(answer)) approvedOutsideFiles.add(path);
+		else if (!["y", "yes", "s", "si", "sí"].includes(answer)) return `Permission denied by the user. ${path} is outside the workspace and was not read.`;
+		return null;
+	}
+
 	// SKILLS_MODE=ask: asks before skill instructions or a skill resource enter the context. Returns null when the
 	// call may run, or the denial text for the model.
 	async function approveSkillCall(name, args) {
@@ -107,6 +121,7 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 		},
 		requestChange,
 		approveMcpCall,
+		approveOutsideRead,
 		approveSkillCall,
 		isMcpToolAllowed: (name) => approvedMcpTools.has(name),
 		isSkillAllowed: (name) => approvedSkills.has(name),

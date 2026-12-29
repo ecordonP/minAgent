@@ -139,6 +139,47 @@ export function withUserAnchor(recentMessages, turnMessage) {
 	return [{ role: "user", content: note }, ...recentMessages];
 }
 
+// The request view of messages with consecutive user messages joined, because some chat templates require roles to
+// alternate. They appear when a turn ends without an answer (an error or Esc). Returns the same array when there are none.
+export function joinUserMessages(messages) {
+	const adjacent = (message, index) => message.role === "user" && messages[index - 1]?.role === "user";
+	if (!messages.some(adjacent)) return messages;
+	const parts = (content) => (typeof content === "string" ? [{ type: "text", text: content }] : content);
+	const joined = [];
+	for (const [index, message] of messages.entries()) {
+		if (!adjacent(message, index)) {
+			joined.push(message);
+			continue;
+		}
+		const { content } = joined.at(-1);
+		joined[joined.length - 1] = {
+			...message,
+			content: typeof content === "string" && typeof message.content === "string"
+				? `${content}\n\n${message.content}`
+				: [...parts(content), ...parts(message.content)],
+		};
+	}
+	return joined;
+}
+
+// Shortens the longest tool results until about excessTokens are freed, keeping their beginning. For the round that
+// compaction must keep whole because the model has not answered it yet. Returns how many results were shortened.
+export function shortenToolResults(messages, excessTokens, { minChars = 2000 } = {}) {
+	const results = messages.filter((message) => message.role === "tool" && typeof message.content === "string" && message.content.length > minChars);
+	const shorten = (content, limit) => (content.length <= limit ? content
+		: `${content.slice(0, limit).toWellFormed()}\n[Shortened to fit the context window: ${limit} of ${content.length} characters kept. Run the tool again for a smaller part if you need the rest.]`);
+	const freed = (limit) => results.reduce((sum, { content }) => sum + estimateTextTokens(content) - estimateTextTokens(shorten(content, limit)), 0);
+	let limit = Math.max(minChars, ...results.map(({ content }) => content.length));
+	while (limit > minChars && freed(limit) < excessTokens) limit = Math.max(minChars, Math.floor(limit * 0.75));
+	let shortened = 0;
+	for (const message of results) {
+		if (message.content.length <= limit) continue;
+		message.content = shorten(message.content, limit);
+		shortened += 1;
+	}
+	return shortened;
+}
+
 const PRUNED_TOOL_RESULT_PREFIX = "[Earlier ";
 
 function describeToolCall(call) {

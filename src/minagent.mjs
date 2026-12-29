@@ -10,7 +10,7 @@ import { runTerminalCommand as executeTerminalCommand } from "./terminal-command
 import { redactLikelySecrets } from "./secrets.mjs";
 import { createOpenAiClient } from "./openai.mjs";
 import { buildAutocompleteState, handleAutocompleteKeypress, handleControlJInput, handlePastedInput } from "./editor.mjs";
-import { SUMMARY_INSTRUCTIONS, chunkSummaryTranscript, estimateMessageTokens, estimateTextTokens, findCompactionCutPoint, withoutImageParts } from "./context.mjs";
+import { SUMMARY_INSTRUCTIONS, chunkSummaryTranscript, estimateMessageTokens, estimateTextTokens, findCompactionCutPoint, joinUserMessages, shortenToolResults, withoutImageParts } from "./context.mjs";
 import { safeTerminalText, terminalTextWidth } from "./terminal-text.mjs";
 import { MAX_TOOL_CALLS_PER_RESPONSE, assistantText, missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
 import { measureSubmittedInputRows } from "./readline-adapter.mjs";
@@ -163,7 +163,10 @@ function activeTools() {
 let baseSystemPromptSections = [];
 let currentSystemPromptSections = [];
 // Messages, compacted summary, context window, and token calibration (conversation.mjs).
-const conversation = createConversation({ toolTokens: () => estimateTextTokens(JSON.stringify(activeTools())) });
+const conversation = createConversation({
+	toolTokens: () => estimateTextTokens(JSON.stringify(activeTools())),
+	maxOutputTokens: () => sampling?.max_tokens,
+});
 const { messages, budget } = conversation;
 
 async function initializeConfiguration() {
@@ -778,7 +781,7 @@ async function callChatCompletions(requestMessages, options = {}) {
 		? createActivityIndicator({ stdout, label: options.activityLabel, hints: activityHints, style: (text) => uiText(text, "muted") })
 		: null;
 	try {
-		const completion = await openAiClient.complete(inputModalities.includes("image") ? requestMessages : withoutImageParts(requestMessages), {
+		const completion = await openAiClient.complete(joinUserMessages(inputModalities.includes("image") ? requestMessages : withoutImageParts(requestMessages)), {
 			...options,
 			signal,
 			onTextDelta(chunk) {
@@ -1064,6 +1067,9 @@ async function compactAutomaticallyIfNeeded(signal, { force = false } = {}) {
 	const summary = await generateCompactionSummary(conversationMessages.slice(0, cutIndex), conversation.compactedSummary, "", t("compact.automatic"), signal);
 	const recentMessages = conversationMessages.slice(cutIndex);
 	replaceConversation(recentMessages, summary, { continuingTurn: true });
+	const excessTokens = estimateCurrentContextTokens() - threshold;
+	const shortened = excessTokens > 0 ? shortenToolResults(messages, excessTokens) : 0;
+	if (shortened > 0) uiPrint(uiText(t("compact.shortened", { count: shortened }), "muted"));
 	const compactedTokens = estimateCurrentContextTokens();
 	uiPrint(uiText(t("compact.autoDone", { before: tokenCount(estimatedTokens), after: tokenCount(compactedTokens) }), "cyan"));
 }

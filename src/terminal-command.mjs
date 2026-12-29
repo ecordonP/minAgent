@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { childEnvironment } from "./config.mjs";
 import { terminateProcessTree } from "./processes.mjs";
 import { t } from "./i18n.mjs";
 import { safeTerminalText } from "./terminal-text.mjs";
@@ -54,6 +55,7 @@ export function runShellCommand(command, { shell, cwd, timeoutMs = 120_000, outp
 		let aborted = false;
 		const child = spawn(command, {
 			cwd,
+			env: childEnvironment(),
 			shell,
 			windowsHide: true,
 			detached: process.platform !== "win32",

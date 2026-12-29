@@ -275,8 +275,12 @@ export function createToolRunner({ workspaceAccess, checkpoints, approvals, runT
 	async function dispatchTool(name, args) {
 		const inputModalities = getInputModalities();
 		switch (name) {
-			case "read_file":
+			case "read_file": {
+				const outsidePath = workspaceAccess.outsidePath(args.path);
+				const denial = outsidePath && await approvals.approveOutsideRead(outsidePath);
+				if (denial) return denial;
 				return workspaceAccess.readFile(args, { imageEnabled: inputModalities.includes("image") });
+			}
 			case "list_directory":
 				return workspaceAccess.listDirectory(args);
 			case "search_files":

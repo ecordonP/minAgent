@@ -122,7 +122,12 @@ function findLineMatches(fileLines, oldLines, normalize) {
 export function applyTextEdit(content, oldText, newText) {
 	const exact = uniqueIndex(content, oldText);
 	if (exact.count > 1) throw Object.assign(new Error("old_text occurs more than once"), { reason: "ambiguous" });
-	if (exact.count === 1) return { content: content.slice(0, exact.index) + newText + content.slice(exact.index + oldText.length), tolerant: false };
+	if (exact.count === 1) {
+		// In a file with only CRLF line endings, new lines get them too; a file with mixed endings is left to the caller.
+		const onlyCrlf = content.includes("\r\n") && !/(?<!\r)\n/.test(content);
+		const replacement = onlyCrlf ? newText.replace(/\r?\n/g, "\r\n") : newText;
+		return { content: content.slice(0, exact.index) + replacement + content.slice(exact.index + oldText.length), tolerant: false };
+	}
 	const crlf = content.includes("\r\n");
 	if (crlf && oldText.includes("\n") && !oldText.includes("\r\n")) {
 		const converted = oldText.replace(/\n/g, "\r\n");
@@ -255,6 +260,12 @@ export function createWorkspaceAccess(rootDirectory, workspaceName, listLimit = 
 			}
 		}
 		return candidate;
+	}
+
+	// The absolute path when input names a file outside the workspace, otherwise null.
+	function outsidePath(input) {
+		const target = resolvePath(input, { allowOutside: true });
+		return isWithinRoot(target) ? null : target;
 	}
 
 	async function assertPath(candidate) {
@@ -1031,6 +1042,7 @@ export function createWorkspaceAccess(rootDirectory, workspaceName, listLimit = 
 		rootDirectory,
 		workspaceName,
 		resolvePath,
+		outsidePath,
 		assertPath,
 		listDirectory: listDirectoryTool,
 		searchFiles: searchFilesTool,

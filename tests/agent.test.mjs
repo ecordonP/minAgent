@@ -12,8 +12,8 @@ import { createCheckpointStore } from "../src/checkpoints.mjs";
 import { formatLineDiff } from "../src/diff.mjs";
 import { createReadTracker, withReadEvidence } from "../src/read-tracker.mjs";
 import { evaluateModel, evaluationTasks } from "../src/evaluation.mjs";
-import { DEFAULT_CONTEXT_WINDOW, chooseContextWindow, parseContextWindowLimit, parseEditMode, parseFeatureMode, parseSamplingSettings, parseThinkingMode, parseToolRoundLimit, parseVerifyRetries } from "../src/config.mjs";
-import { pruneOldToolResults, withoutImageParts, withUserAnchor } from "../src/context.mjs";
+import { DEFAULT_CONTEXT_WINDOW, chooseContextWindow, parseContextWindowLimit, parseEditMode, parseFeatureMode, parseSamplingSettings, parseThinkingMode, parseToolRoundLimit, parseVerifyRetries, compactionBudgets } from "../src/config.mjs";
+import { estimateMessageTokens, joinUserMessages, pruneOldToolResults, shortenToolResults, withoutImageParts, withUserAnchor } from "../src/context.mjs";
 import { createActivityIndicator, describeActivity, formatElapsed } from "../src/activity.mjs";
 import { createChangeView } from "../src/change-view.mjs";
 import { createApprovals } from "../src/approvals.mjs";
@@ -467,6 +467,8 @@ test("edit matching tolerates line endings and whitespace but not ambiguity", ()
 	assert.equal(applyTextEdit("\tif (x) {  \n\t\treturn 1;\n\t}\n", "if (x) {\n    return 1;\n}", "if (y) {\n    return 2;\n}").content, "\tif (y) {\n\t    return 2;\n\t}\n");
 	assert.equal(applyTextEdit("keep\nx = 1   \nend\n", "x = 1\n", "x = 2\n").content, "keep\nx = 2\nend\n");
 	assert.equal(applyTextEdit("a\ndrop me\nb\n", "  drop me\n", "").content, "a\nb\n");
+	assert.equal(applyTextEdit("a\r\nfoo\r\nb\r\n", "foo", "x\ny").content, "a\r\nx\r\ny\r\nb\r\n", "new lines follow a CRLF file");
+	assert.equal(applyTextEdit("a\r\nfoo\nb\n", "foo", "x\ny").content, "a\r\nx\ny\nb\n", "mixed endings are left alone");
 	assert.throws(() => applyTextEdit("x\nx\n", "x", "y"), (error) => error.reason === "ambiguous");
 	assert.throws(() => applyTextEdit("  x\nx\n", " x \n", "y"), (error) => error.reason === "ambiguous");
 	assert.throws(() => applyTextEdit("abc\n", "abd", "y"), (error) => error.reason === "missing");
@@ -836,6 +838,68 @@ test("empty or incomplete tool arguments get a specific error, and a failed edit
 	assert.equal(await tracker.check({ path: "snake.html" }), null);
 	tracker.forget(undefined);
 	tracker.forget("../outside.txt");
+});
+
+test("reads outside the workspace need approval and are denied without a terminal", async (t) => {
+	const root = await temporaryWorkspace(t);
+	const outside = join(await temporaryWorkspace(t), "secret.txt");
+	await writeFile(outside, "private");
+	await writeFile(join(root, "a.txt"), "inside");
+	const access = createWorkspaceAccess(root, "workspace");
+	const answers = [];
+	let terminal = { question: async () => answers.shift() };
+	const ui = { print() {}, uiPrint() {}, uiText: (text) => text, formatDiffLines: () => [] };
+	const runner = createToolRunner({
+		workspaceAccess: access,
+		checkpoints: createCheckpointStore({ workspaceAccess: access }),
+		approvals: createApprovals({ ui, workspaceAccess: access, getTerminal: () => terminal }),
+		getAgentMode: () => "plan",
+		getInputModalities: () => ["text"],
+	});
+	assert.equal(await runner.executeTool("read_file", { path: "a.txt" }), "inside", "workspace files need no approval");
+	answers.push("");
+	assert.match(await runner.executeTool("read_file", { path: outside }), /^Permission denied by the user\. .*was not read/);
+	answers.push("y", "a");
+	assert.equal(await runner.executeTool("read_file", { path: outside }), "private");
+	assert.equal(await runner.executeTool("read_file", { path: outside }), "private");
+	assert.equal(await runner.executeTool("read_file", { path: outside }), "private", "always covers later reads");
+	assert.equal(answers.length, 0);
+	const other = join(outside, "..", "other.txt");
+	await writeFile(other, "private");
+	terminal = null;
+	await assert.rejects(runner.executeTool("read_file", { path: other }), /Cannot request outside file approval/);
+});
+
+test("the compaction reserve covers OPENAI_MAX_TOKENS up to half of the window", () => {
+	assert.equal(compactionBudgets(262144, 32768).compactionReserveTokens, 32768);
+	assert.equal(compactionBudgets(32768, 32768).compactionReserveTokens, 16384);
+	assert.equal(compactionBudgets(65536, 1000).compactionReserveTokens, 8192);
+	assert.equal(createConversation({ contextWindow: 262144, maxOutputTokens: () => 32768 }).budget.compactionReserveTokens, 32768);
+});
+
+test("oversized results of the current round are shortened, longest first", () => {
+	const messages = [
+		{ role: "user", content: "u".repeat(5000) },
+		{ role: "tool", tool_call_id: "1", content: "a".repeat(48_000) },
+		{ role: "tool", tool_call_id: "2", content: "b".repeat(3000) },
+	];
+	const tokens = () => messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+	const before = tokens();
+	assert.equal(shortenToolResults(messages, 10_000), 1);
+	assert.ok(before - tokens() >= 10_000);
+	assert.match(messages[1].content, /^a+\n\[Shortened to fit the context window: \d+ of 48000 characters kept\./);
+	assert.equal(messages[0].content.length, 5000);
+	assert.equal(messages[2].content.length, 3000);
+	assert.equal(shortenToolResults([{ role: "user", content: "q" }], 100), 0);
+});
+
+test("consecutive user messages are joined in the request only", () => {
+	const image = { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } };
+	const messages = [{ role: "system", content: "s" }, { role: "user", content: "one" }, { role: "user", content: "two" }, { role: "user", content: [image] }, { role: "assistant", content: "ok" }];
+	assert.deepEqual(joinUserMessages(messages), [messages[0], { role: "user", content: [{ type: "text", text: "one\n\ntwo" }, image] }, messages[4]]);
+	assert.equal(messages.length, 5);
+	const alternating = [messages[0], messages[1], messages[4]];
+	assert.equal(joinUserMessages(alternating), alternating);
 });
 
 test("tool runner applies plan mode, approvals, checkpoints, and dispatch", async (t) => {
