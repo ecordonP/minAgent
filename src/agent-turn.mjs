@@ -78,6 +78,7 @@ export async function runAgentTurn({
 	maxToolCallsPerResponse = MAX_TOOL_CALLS_PER_RESPONSE,
 	verify,
 	maxVerifyRetries = MAX_VERIFY_RETRIES,
+	roundLimitNote,
 }) {
 	let emptyResponseRetries = 0;
 	let outputLimitRetries = 0;
@@ -207,11 +208,11 @@ export async function runAgentTurn({
 			});
 		}
 	}
-	return summarizeAfterRoundLimit({ messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds });
+	return summarizeAfterRoundLimit({ messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds, roundLimitNote });
 }
 
 // Instead of ending the turn with a bare error, ask once for a tool-free status summary.
-async function summarizeAfterRoundLimit({ messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds }) {
+async function summarizeAfterRoundLimit({ messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds, roundLimitNote }) {
 	const limitError = new Error(`Stopped after ${maxToolRounds} consecutive tool rounds.`);
 	if (signal?.aborted) return "";
 	warn(t("turn.roundLimit", { count: maxToolRounds }));
@@ -219,7 +220,7 @@ async function summarizeAfterRoundLimit({ messages, signal, requestCompletion, b
 	if (signal?.aborted) return "";
 	messages.push({
 		role: "user",
-		content: `[MinAgent note: the ${maxToolRounds}-round tool limit for this turn was reached and tools are disabled for this reply. Without calling tools, briefly summarize what you changed, what is still unfinished, and what the user should ask to continue.]`,
+		content: roundLimitNote ?? `[MinAgent note: the ${maxToolRounds}-round tool limit for this turn was reached and tools are disabled for this reply. Without calling tools, briefly summarize what you changed, what is still unfinished, and what the user should ask to continue.]`,
 	});
 	let completion;
 	try {

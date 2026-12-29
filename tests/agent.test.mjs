@@ -402,15 +402,15 @@ test("server context size and model alias are read from llama.cpp /props and ign
 		requested.push(url);
 		return Response.json({ default_generation_settings: { n_ctx: 65536 }, total_slots: 2, model_alias: "qwen35-9B" });
 	});
-	assert.deepEqual(await llama.serverProps(), { contextSize: 65536, modelAlias: "qwen35-9B", vision: null });
+	assert.deepEqual(await llama.serverProps(), { contextSize: 65536, modelAlias: "qwen35-9B", vision: null, totalSlots: 2 });
 	assert.deepEqual(requested, ["http://127.0.0.1:1/props"]);
 	assert.equal(await clientFor(async () => new Response("not found", { status: 404 })).serverProps(), null);
 	assert.equal(await clientFor(async () => { throw new TypeError("fetch failed"); }).serverProps(), null);
 	assert.equal(await clientFor(async () => Response.json({ n_ctx: "lots" })).serverProps(), null);
-	assert.deepEqual(await clientFor(async () => Response.json({ n_ctx: 4096, model_alias: " " })).serverProps(), { contextSize: 4096, modelAlias: null, vision: null });
+	assert.deepEqual(await clientFor(async () => Response.json({ n_ctx: 4096, model_alias: " " })).serverProps(), { contextSize: 4096, modelAlias: null, vision: null, totalSlots: null });
 	// llama.cpp and compatible servers report whether a vision projector is loaded.
-	assert.deepEqual(await clientFor(async () => Response.json({ default_generation_settings: { n_ctx: 131000 }, modalities: { audio: false, vision: false } })).serverProps(), { contextSize: 131000, modelAlias: null, vision: false });
-	assert.deepEqual(await clientFor(async () => Response.json({ modalities: { vision: true } })).serverProps(), { contextSize: null, modelAlias: null, vision: true });
+	assert.deepEqual(await clientFor(async () => Response.json({ default_generation_settings: { n_ctx: 131000 }, modalities: { audio: false, vision: false } })).serverProps(), { contextSize: 131000, modelAlias: null, vision: false, totalSlots: null });
+	assert.deepEqual(await clientFor(async () => Response.json({ modalities: { vision: true } })).serverProps(), { contextSize: null, modelAlias: null, vision: true, totalSlots: null });
 });
 
 test("image parts already in the history become a text note for endpoints without image input", () => {

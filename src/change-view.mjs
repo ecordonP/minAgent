@@ -76,6 +76,8 @@ export function createChangeView({ stdout, ui, isRequestInFlight, promptTerminal
 			uiPrint(`  ${uiText("└─", "cyan")} ${uiText(t("tool.fileRead"), "muted")} ${uiText(args.path, "pale")}`);
 			return;
 		}
+		// The progress lines already showed each subagent; the reports are for the model.
+		if (name === "explore") return;
 		if (name === "update_todos") {
 			const items = text.split("\n").filter((line) => /^\[[ >x]\] /.test(line));
 			const heading = items.length === 0 ? t("todos.cleared") : t("todos.updated", { done: items.filter((item) => item.startsWith("[x]")).length, total: items.length });

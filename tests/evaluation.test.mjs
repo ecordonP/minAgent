@@ -66,6 +66,10 @@ const solutions = {
 		wrongAfterRight: true,
 	},
 	"settings-trace": { right: {}, rightAnswer: "The environment wins over the region.\n\n**68,250**", wrong: {}, wrongAnswer: "Region files have the last word.\n60750" },
+	"wide-review": {
+		right: {}, rightAnswer: "UNSAFE: service02, service14, service18, service22, service34, service38",
+		wrong: {}, wrongAnswer: "UNSAFE: service02, service22",
+	},
 	"bug-report": {
 		right: {
 			"src/pagination.mjs": [["Math.floor", "Math.ceil"]],

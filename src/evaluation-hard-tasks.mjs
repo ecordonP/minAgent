@@ -275,6 +275,57 @@ const pages = {
 	),
 };
 
+// 40 services of about 90 lines. Every fourth one only reads; the others write after a real permission check, after
+// logging that looks like one, after no check, or before the check.
+const PERMISSION_KINDS = ["direct", "helper", "logged", "direct", "late", "helper", "missing", "direct", "helper", "direct"];
+const services = {
+	"src/lib/access.mjs": lines(
+		'import { audit } from "./audit.mjs";',
+		"",
+		"export function requirePermission(user, action) {",
+		'\tif (!user?.permissions?.includes(action)) throw new Error("Forbidden");',
+		"}",
+		"",
+		"export function openSession(user, action) {",
+		"\trequirePermission(user, action);",
+		"\treturn { user, startedAt: Date.now() };",
+		"}",
+		"",
+		"export function verifyAccess(user, action) {",
+		"\taudit(user, action);",
+		"\treturn { user, startedAt: Date.now() };",
+		"}",
+	),
+	"src/lib/audit.mjs": lines("export function audit(user, action) {", '\tconsole.log(new Date().toISOString(), user?.id ?? "anonymous", action);', "}"),
+	"src/lib/database.mjs": lines("const tables = new Map();", "", "export const database = {", "\tread: (table, id) => tables.get(table)?.get(id),", "\twrite(table, id, value) {", "\t\tif (!tables.has(table)) tables.set(table, new Map());", "\t\ttables.get(table).set(id, value);", "\t},", "};"),
+};
+const unsafeServices = [];
+for (let index = 1; index <= 40; index += 1) {
+	const name = "service" + String(index).padStart(2, "0");
+	const kind = index % 4 === 0 ? "reads" : PERMISSION_KINDS[(index * 3) % PERMISSION_KINDS.length];
+	if (["logged", "late", "missing"].includes(kind)) unsafeServices.push(name);
+	const write = '\tdatabase.write("' + name + '", id, normalize(value));';
+	const body = {
+		reads: ['\treturn database.read("' + name + '", id);'],
+		direct: ['\trequirePermission(user, "' + name + ':write");', write],
+		helper: ['\tconst session = openSession(user, "' + name + ':write");', write, "\treturn session.startedAt;"],
+		logged: ['\tconst session = verifyAccess(user, "' + name + ':write");', write, "\treturn session.startedAt;"],
+		late: [write, '\trequirePermission(user, "' + name + ':write");'],
+		missing: [write],
+	}[kind];
+	services["src/services/" + name + ".mjs"] = lines(
+		'import { openSession, requirePermission, verifyAccess } from "../lib/access.mjs";',
+		'import { database } from "../lib/database.mjs";',
+		"",
+		...Array.from({ length: 16 }, (_, part) => ["function step" + part + "(value) {", "\tconst scaled = Number(value.amount ?? 0) * " + (index + part) + ";", "\treturn { ...value, step" + part + ": scaled > 100 ? scaled : 0 };", "}", ""]).flat(),
+		"const normalize = (value) => [" + Array.from({ length: 16 }, (_, part) => "step" + part).join(", ") + "].reduce((result, step) => step(result), value);",
+		"",
+		"export function handle(user, id, value) {",
+		...body,
+		"}",
+	);
+}
+
 export const hardEvaluationTasks = [
 	{
 		name: "root-cause",
@@ -362,6 +413,13 @@ export const hardEvaluationTasks = [
 		request: "According to the code, how many milliseconds is the timeout for uploading an 80 MB file in production in the eu region? End your answer with a line that contains only the number.",
 		files: settings,
 		check: async (_root, answer) => answer.trim().split("\n").at(-1).replace(/[^0-9]/g, "") === "68250",
+	},
+	{
+		name: "wide-review",
+		mode: "plan",
+		request: "Which services in src/services write to the database without having checked the user's permission before the write? Look at what the functions really do, not at their names. End your answer with one line: UNSAFE: followed by the service names, separated by commas.",
+		files: services,
+		check: async (_root, answer) => ((answer.match(/UNSAFE:(.*)/g) ?? []).at(-1)?.match(/service\d\d/g) ?? []).sort().join() === unsafeServices.join(),
 	},
 	{
 		name: "bug-report",

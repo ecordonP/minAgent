@@ -37,6 +37,7 @@ import { GOAL_INSTRUCTIONS, runPersistentGoal } from "./persistent.mjs";
 import { runVerification } from "./verification.mjs";
 import { createWorktree } from "./worktree.mjs";
 import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs";
+import { EXPLORE_TOOL, EXPLORER_TOOLS, explorerConcurrency, exploreWorkspace } from "./explore.mjs";
 import { createSandbox } from "./sandbox.mjs";
 import { setLanguage, t } from "./i18n.mjs";
 import { homedir } from "node:os";
@@ -68,6 +69,8 @@ let serverModelAlias = null;
 let contextWindowLimit = null;
 // Per-request n_ctx from llama.cpp /props (null until it answers); re-read at the start of each turn.
 let serverContextSize = null;
+// Requests that llama.cpp serves at once (--parallel), or null when unknown.
+let serverSlots = null;
 let serverPropsAvailable = false;
 // OPENAI_INPUT as configured; inputModalities drops image while /props reports vision off.
 let configuredInputModalities;
@@ -160,7 +163,8 @@ const approvalTerminal = {
 	},
 };
 let activeModelOperationController;
-let activeModelRequestInFlight = false;
+// Subagents send several at once.
+let modelRequestsInFlight = 0;
 let sessionStore;
 let currentSession;
 let sessionSaveWarningShown = false;
@@ -175,7 +179,7 @@ let promptActive = false;
 const changeView = createChangeView({
 	stdout,
 	ui,
-	isRequestInFlight: () => activeModelRequestInFlight,
+	isRequestInFlight: () => modelRequestsInFlight > 0,
 	promptTerminal: () => (promptActive ? interactiveTerminal : null),
 });
 
@@ -269,8 +273,10 @@ async function initializeConfiguration() {
 		getMcpConnections: () => mcpConnections,
 		getSignal: () => activeModelOperationController?.signal,
 		todoList,
+		explore,
 		checkProcess: (args) => backgroundProcesses.check(args, { signal: activeModelOperationController?.signal }),
 	});
+	tools.push(EXPLORE_TOOL);
 	if (terminalMode !== "off") {
 		tools.push(RUN_TERMINAL_TOOL, CHECK_PROCESS_TOOL);
 	}
@@ -363,6 +369,26 @@ function runTerminalCommand(args) {
 		terminalMode: commandMode, terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
 		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal, sandbox, workspaceName,
 		startBackground: (command) => backgroundProcesses.start(command, { shell: terminalCommandShell, cwd: rootDirectory, sandbox, signal: activeModelOperationController?.signal }),
+	});
+}
+
+function explore(args) {
+	return exploreWorkspace(args, {
+		workspaceAccess,
+		concurrency: explorerConcurrency(serverSlots),
+		contextWindow: budget.contextWindow,
+		signal: activeModelOperationController?.signal,
+		complete: (explorerMessages, options) => callChatCompletions(explorerMessages, { ...options, withTools: true, availableTools: EXPLORER_TOOLS }),
+		onEvent({ number, type, name, args: toolArgs, error, toolCalls, seconds, message }) {
+			const prefix = uiText(`  ${number} ·`, "cyan");
+			if (type === "done") uiPrint(`${prefix} ${uiText(t("explore.done", { tools: toolCalls, seconds: seconds.toFixed(1) }), "added")}`);
+			else if (type === "failed") uiPrint(`${prefix} ${uiText(t("explore.failed", { message }), "error")}`);
+			else {
+				const subject = [toolArgs.pattern, toolArgs.path].filter((value) => typeof value === "string").join(" · ").slice(0, 100);
+				uiPrint(`${prefix} ${uiText(`${t(`tool.${name}`)} ${subject}`, error ? "warning" : "muted")}`);
+				if (!error) sessionMetrics.recordToolSuccess(name);
+			}
+		},
 	});
 }
 
@@ -856,7 +882,7 @@ function activityHints() {
 // options.activityLabel shows a self-updating status line until the response produces visible output;
 // options.reasoningVisible says whether reasoning deltas are printed (they then replace the status line).
 async function callChatCompletions(requestMessages, options = {}) {
-	activeModelRequestInFlight = true;
+	modelRequestsInFlight += 1;
 	const signal = options.signal ?? activeModelOperationController?.signal;
 	const startedAt = performance.now();
 	const activity = options.activityLabel
@@ -893,7 +919,7 @@ async function callChatCompletions(requestMessages, options = {}) {
 			sessionMetrics.recordRequest({
 				promptTokens: promptTokensReported
 					? reportedPromptTokens
-					: requestMessages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) + (options.withTools ? estimateTextTokens(JSON.stringify(activeTools())) : 0),
+					: requestMessages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) + (options.withTools ? estimateTextTokens(JSON.stringify(options.availableTools ?? activeTools())) : 0),
 				completionTokens: completionTokensReported ? reportedCompletionTokens : estimateMessageTokens(completion.message),
 				cachedPromptTokens: cachedPromptTokens(completion.payload),
 				estimated: !promptTokensReported || !completionTokensReported,
@@ -907,7 +933,7 @@ async function callChatCompletions(requestMessages, options = {}) {
 		throw error;
 	} finally {
 		activity?.stop();
-		activeModelRequestInFlight = false;
+		modelRequestsInFlight -= 1;
 	}
 }
 
@@ -957,6 +983,7 @@ async function syncServerProps(signal) {
 	const props = await openAiClient.serverProps({ signal });
 	if (!props) return null;
 	serverPropsAvailable = true;
+	serverSlots = props.totalSlots;
 	serverModelAlias = props.modelAlias && props.modelAlias !== model ? { model, alias: props.modelAlias } : null;
 	// A server started without a vision projector (modalities.vision false) rejects any image, so image input is
 	// turned off until it reports vision again.

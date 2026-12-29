@@ -201,7 +201,7 @@ export const PLAN_TOOLS = [
 
 // Plan mode offers only these tools: reading the workspace, the task list, and the plan tools. Skills, MCP,
 // run_terminal, and the file-changing tools are hidden and blocked.
-export const PLAN_MODE_TOOLS = new Set(["read_file", "list_directory", "search_files", "find_files", "update_todos", ...PLAN_TOOLS.map((tool) => tool.function.name)]);
+export const PLAN_MODE_TOOLS = new Set(["read_file", "list_directory", "search_files", "find_files", "explore", "update_todos", ...PLAN_TOOLS.map((tool) => tool.function.name)]);
 const CHECKPOINTED_TOOLS = new Set(["write_file", "edit_file", "delete_file"]);
 const APPROVED_CHANGE_TOOLS = new Set([...CHECKPOINTED_TOOLS, "delete_directory"]);
 
@@ -222,7 +222,7 @@ export function planFilePath(name) {
 
 // Runs one tool call: plan-mode guard, EDIT_MODE=ask approval, /undo checkpoints, terminal diff, and dispatch to the
 // workspace, run_terminal, skills, or MCP. Getters cover state that changes after startup.
-export function createToolRunner({ workspaceAccess, checkpoints, approvals, runTerminalCommand, getAgentMode, getInputModalities, getSkills, getMcpConnections, getSignal = () => undefined, todoList, checkProcess }) {
+export function createToolRunner({ workspaceAccess, checkpoints, approvals, runTerminalCommand, getAgentMode, getInputModalities, getSkills, getMcpConnections, getSignal = () => undefined, todoList, checkProcess, explore }) {
 	async function executeTool(name, args) {
 		if (getAgentMode() === "plan" && !PLAN_MODE_TOOLS.has(name)) {
 			throw new Error(`Plan mode only reads the workspace and writes plans, so ${name} was not run. Put the change in your plan instead; the user switches to build mode with Tab.`);
@@ -302,6 +302,9 @@ export function createToolRunner({ workspaceAccess, checkpoints, approvals, runT
 				return workspaceAccess.deleteDirectory(args);
 			case "run_terminal":
 				return runTerminalCommand(args);
+			case "explore":
+				if (!explore) throw new Error("Subagents are not available.");
+				return explore(args);
 			case "check_process":
 				if (!checkProcess) throw new Error("There are no background processes.");
 				return checkProcess(args);

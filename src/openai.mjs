@@ -170,7 +170,8 @@ export function createOpenAiClient({
 				const contextSize = Number.isSafeInteger(size) && size > 0 ? size : null;
 				const modelAlias = typeof body?.model_alias === "string" && body.model_alias.trim() ? body.model_alias.trim() : null;
 				const vision = typeof body?.modalities?.vision === "boolean" ? body.modalities.vision : null;
-				return contextSize || modelAlias || vision !== null ? { contextSize, modelAlias, vision } : null;
+				const totalSlots = Number.isSafeInteger(body?.total_slots) && body.total_slots > 0 ? body.total_slots : null;
+				return contextSize || modelAlias || vision !== null ? { contextSize, modelAlias, vision, totalSlots } : null;
 			} catch {
 				return null;
 			}

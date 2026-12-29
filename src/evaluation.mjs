@@ -6,6 +6,7 @@ import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs"
 import { createCheckpointStore } from "./checkpoints.mjs";
 import { outsideReference } from "./command-scope.mjs";
 import { hardEvaluationTasks, runNode } from "./evaluation-hard-tasks.mjs";
+import { EXPLORE_TOOL, EXPLORER_TOOLS, exploreWorkspace } from "./explore.mjs";
 import { createReadTracker, withReadEvidence } from "./read-tracker.mjs";
 import { redactLikelySecrets } from "./secrets.mjs";
 import { buildBaseSystemPrompt, composeSystemPrompt } from "./system-prompt.mjs";
@@ -106,8 +107,9 @@ export const evaluationTasks = [
 ];
 
 // Runs each task in a fresh temporary workspace through runAgentTurn() with the same tools, plan-mode guard, and
-// read evidence as the terminal agent. complete(messages, options) is the OpenAI client's complete().
-export async function evaluateModel({ complete, signal, tasks = evaluationTasks, maxToolRounds = MAX_TOOL_ROUNDS, onTaskDone = () => {} }) {
+// read evidence as the terminal agent. complete(messages, options) is the OpenAI client's complete(). explore, when
+// given as { concurrency, contextWindow }, also offers the explore tool, to compare results with and without it.
+export async function evaluateModel({ complete, signal, tasks = evaluationTasks, maxToolRounds = MAX_TOOL_ROUNDS, explore, onTaskDone = () => {} }) {
 	const results = [];
 	for (const task of tasks) {
 		signal?.throwIfAborted();
@@ -115,11 +117,19 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 		const stats = {
 			name: task.name, mode: task.mode, passed: false, rounds: 0, toolCalls: 0, toolErrors: 0, evidenceFailures: 0,
 			repeatedReads: 0, modeViolations: 0, promptTokens: 0, completionTokens: 0, usageAvailable: false, elapsedMs: 0,
+			// Largest request of the main conversation; promptTokens adds up all requests, including the subagents'.
+			largestPromptTokens: 0, explorations: 0,
 			// Every tool call in order, to see where the rounds go.
 			trace: [],
 		};
 		const started = performance.now();
 		const backgroundProcesses = createBackgroundProcesses();
+		const addUsage = (usage) => {
+			if (!Number.isFinite(usage?.prompt_tokens)) return;
+			stats.usageAvailable = true;
+			stats.promptTokens += usage.prompt_tokens;
+			stats.completionTokens += usage.completion_tokens ?? 0;
+		};
 		try {
 			for (const [path, content] of Object.entries(task.files)) {
 				await mkdir(dirname(join(root, path)), { recursive: true });
@@ -142,6 +152,19 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 					return runTerminalCommand(args, { terminalMode: "auto", terminalCommandShell: COMMAND_SHELL, rootDirectory: root, signal, workspaceName: "evaluation", startBackground: (command) => backgroundProcesses.start(command, { shell: COMMAND_SHELL, cwd: root, signal }) });
 				},
 				todoList: createTodoList(),
+				explore: (args) => exploreWorkspace(args, {
+					...explore, workspaceAccess, signal,
+					async complete(explorerMessages, options) {
+						const completion = await complete(explorerMessages, { ...options, withTools: true, availableTools: EXPLORER_TOOLS });
+						addUsage(completion.payload?.usage);
+						return completion;
+					},
+					onEvent({ number, type, name, args: toolArgs, message }) {
+						if (type === "tool") stats.trace.push(`${stats.rounds}: subagent ${number}: ${name} ${[toolArgs.pattern, toolArgs.path].filter((value) => typeof value === "string").join(" in ").slice(0, 200)}`);
+						else if (type === "failed") stats.trace.push(`${stats.rounds}: subagent ${number} failed: ${redactLikelySecrets(message)}`);
+						else stats.explorations += 1;
+					},
+				}),
 				checkProcess: (args) => backgroundProcesses.check(args, { signal }),
 				getAgentMode: () => task.mode,
 				getInputModalities: () => ["text"],
@@ -149,7 +172,7 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 				getMcpConnections: () => ({ toolLookup: new Map() }),
 			});
 			const executeTrackedTool = withReadEvidence(readTracker, toolRunner.executeTool);
-			const tools = toolsForMode(task.terminal ? [...BUILTIN_TOOLS, RUN_TERMINAL_TOOL, CHECK_PROCESS_TOOL] : BUILTIN_TOOLS, task.mode);
+			const tools = toolsForMode([...BUILTIN_TOOLS, ...(explore ? [EXPLORE_TOOL] : []), ...(task.terminal ? [RUN_TERMINAL_TOOL, CHECK_PROCESS_TOOL] : [])], task.mode);
 			const base = buildBaseSystemPrompt({
 				workspaceName: "evaluation", workspaceListLimit: 0, terminalMode: task.terminal ? "auto" : "off", terminalCommandShell: task.terminal ? COMMAND_SHELL : "",
 				skillPromptContext: "", mcpConnections: { toolDefinitions: [], serverGuidance: [] },
@@ -166,12 +189,8 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 				async requestCompletion(roundSignal, { toolChoice } = {}) {
 					stats.rounds += 1;
 					const completion = await complete(messages, { withTools: true, availableTools: tools, toolChoice, signal: roundSignal });
-					const usage = completion.payload?.usage;
-					if (Number.isFinite(usage?.prompt_tokens)) {
-						stats.usageAvailable = true;
-						stats.promptTokens += usage.prompt_tokens;
-						stats.completionTokens += usage.completion_tokens ?? 0;
-					}
+					addUsage(completion.payload?.usage);
+					stats.largestPromptTokens = Math.max(stats.largestPromptTokens, completion.payload?.usage?.prompt_tokens ?? 0);
 					return { ...completion, streamed: false };
 				},
 				async executeTool(name, args) {
@@ -188,7 +207,7 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 					return result;
 				},
 				onToolResult(name, args, result) {
-					const subject = [args?.pattern, args?.path, args?.command, args?.id].filter((value) => typeof value === "string").join(" in ").replace(/\s+/g, " ").slice(0, 200);
+					const subject = [args?.pattern, args?.path, args?.command, args?.id, ...[args?.questions].flat()].filter((value) => typeof value === "string").join(" in ").replace(/\s+/g, " ").slice(0, 200);
 					const failed = typeof result === "string" && result.startsWith("Error:");
 					stats.trace.push(`${stats.rounds}: ${name} ${subject}${failed ? ` -> ${redactLikelySecrets(result).slice(0, 160)}` : ""}`);
 					if (typeof result !== "string" || !result.startsWith("Error:")) return;

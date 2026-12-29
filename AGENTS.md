@@ -18,6 +18,7 @@ MinAgent/
 │   ├── cli.mjs             # Command-line options (-p, --json, --stdin, --plan, --yolo, --persistent, --worktree)
 │   ├── worktree.mjs        # createWorktree(): isolated Git copy, its changes, apply, discard
 │   ├── command-scope.mjs   # outsideReference(): what a command names outside the working directory (YOLO)
+│   ├── explore.mjs         # exploreWorkspace(): read-only subagents behind the explore tool
 │   ├── background.mjs      # createBackgroundProcesses(): background: true, check_process, /processes
 │   ├── sandbox.mjs         # createSandbox(): run commands with bubblewrap, on Windows through WSL (TERMINAL_SANDBOX)
 │   ├── sandbox-runner.py   # Runs inside Linux: overlay, seccomp filter, copy of the changes back to the workspace
@@ -64,6 +65,7 @@ MinAgent/
     ├── agent.test.mjs
     ├── core.test.mjs
     ├── worktree.test.mjs   # Real Git repositories in temporary folders
+    ├── explore.test.mjs    # Subagents with scripted completions
     ├── background.test.mjs # Real background processes
     ├── sandbox.test.mjs    # Real sandbox; skipped where WSL or bubblewrap is missing
     ├── headless.test.mjs   # Runs a copy of the whole app with -p against a local fake endpoint
@@ -106,6 +108,7 @@ MinAgent/
 - YOLO: `agentMode` `yolo` offers the build tools (`modelMode()` hides it from the model) and approves only what stays in the working directory: file changes (`isYolo` in `createApprovals()`) and commands without an `outsideReference()` (`command-scope.mjs`, a text check, not a sandbox). Outside reads, MCP, and skills keep their own approval.
 - `--worktree`: `rootDirectory` is the copy and `projectDirectory` the real folder (sessions and history use the latter). `snapshot()` records files through a temporary index as an unreferenced commit; changes are the diff between two snapshots. `finishWorktree()` runs after the MCP servers close, because an open folder cannot be removed on Windows.
 - Sandbox: `runShellCommand({ sandbox })` spawns `sandbox.spawnArguments(command)` instead of the shell; `run_terminal` and the verification pass it, `!command` does not. `sandbox-runner.py` never mounts the workspace writable: Windows drives reach `.git` as `.GIT` or `GIT~1`, so changes go to an overlay and `copy_changes()` copies them back without `.git` or links. Any new path from sandbox to host must keep that rule.
+- Subagents: `explore` runs one `runAgentTurn()` per question with its own messages, read tracker, and `EXPLORER_TOOLS` (a fixed allowlist, no tool runner), so its reads are not read evidence for the main conversation. `explorerConcurrency(serverSlots)` leaves one llama.cpp slot free, and the different tool order keeps the main conversation's slot from being reused.
 - Background processes: `run_terminal` with `background: true` calls `startBackground` after the approval; `stopAll()` runs on `/new`, `/resume`, and exit, before the worktree is removed. The first one in the sandbox calls `shareNetwork()`: a holder process owns an empty network that later commands join, so they reach each other's servers.
 - Persistent mode: build tools and approvals, but `main()` sends each message to `pursueGoal()`; after a `blocked` result (`goalBlocked`) the next message is a reply added to `unfinishedGoal`.
 - Persistent goals: `runUserTurn(goal, { persistent: true })` loops `requestAssistantTurn()` through `runPersistentGoal()`, one `conversation.startTurn()` per answer (so earlier results can be pruned) inside one checkpoint group. The goal is repeated in every note because compaction may drop the first message.
@@ -197,6 +200,7 @@ Sessions are saved to `.minagent/sessions/<workspace hash>/<id>.json` in the ins
 | `read_plan` | Plan mode only: read `plans/<name>.md`, or list the plans without `name` | As `read_file` |
 | `write_plan` | Plan mode only: create or replace `plans/<name>.md` (`.md` added; no folders) | As `write_file`, including `EDIT_MODE=ask` and `/undo` |
 | `update_todos` | Replace the task list shown to the user and added to the system prompt | 20 items, 200 characters each |
+| `explore` | Answer 1-4 questions with parallel read-only subagents | 20 rounds each, reports up to 8,000 characters; also in plan mode |
 | `check_process` | New output, status, or stop of a process started with `background: true` | Offered with `run_terminal`; 8 running processes, waits up to 60 s |
 | `run_terminal` | Run a shell command in the workspace | 120 s by default, `timeout_seconds` up to 600; keeps the first 2 KiB and last 14 KiB of output (`createOutputBuffer()`), cleaned by `commandOutputText()`. Only when `TERMINAL_MODE` is `auto` or `ask`; `ask` requires approval |
 
@@ -224,7 +228,7 @@ Sessions are saved to `.minagent/sessions/<workspace hash>/<id>.json` in the ins
 - Tests use `node:test` and `node:assert/strict`, create temporary workspaces with `mkdtemp`, and fake SSE streams with `ReadableStream`, `Response`, or a local `node:http` server.
 - `tests/agent.test.mjs` drives `runAgentTurn()` end to end: a local HTTP server streams scripted tool calls (arguments split across chunks), real workspace tools run, and the test checks files, message order, and requests. New loop behavior belongs there; pass `fetchImplementation` to `createOpenAiClient()` for HTTP-level cases.
 - The symbolic-link test is skipped on hosts that cannot create symlinks.
-- `node scripts/evaluate.mjs --live [--hard | --task name,...]` sends real requests to the configured endpoint (never part of `node --test`). A new task in `evaluationTasks` needs `name`, `mode` (`build`/`plan`), `request`, `files`, and `check(root, answer)`; `terminal: true` offers `run_terminal`; `externalChange` rewrites a file after its first `read_file`.
+- `node scripts/evaluate.mjs --live [--hard | --task name,...] [--explore]` sends real requests to the configured endpoint (never part of `node --test`). A new task in `evaluationTasks` needs `name`, `mode` (`build`/`plan`), `request`, `files`, and `check(root, answer)`; `terminal: true` offers `run_terminal`; `externalChange` rewrites a file after its first `read_file`.
 
 ## Relevant Checks
 

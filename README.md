@@ -187,6 +187,12 @@ It needs bubblewrap 0.11 or later and python3 (`sudo apt install bubblewrap pyth
 - In YOLO mode, commands do not ask, whatever paths they name.
 - Not in the sandbox: the file tools (confined to the workspace on their own), MCP servers, and your own `!command`. Files that the model writes are still ordinary files: a script or `package.json` that you run yourself later runs without the sandbox.
 
+## Subagents
+
+For questions that need many files, the model can call `explore` with one to four questions. Each question goes to a subagent with its own conversation, which reads and searches the workspace and returns a short report with paths and lines. Only the reports enter the main context. Subagents are read-only: they cannot edit, run commands, read outside the workspace, or start others, so they ask for no approval and also work in plan mode. You see each file they read, `Esc` stops them, and `/metrics` includes their requests.
+
+They run in parallel according to the server. With llama.cpp, MinAgent reads its slots (`--parallel`) from `/props` and leaves one free, so that the main conversation keeps its prompt cache: `--parallel 3` runs two subagents at once, and one slot runs them one by one. Other endpoints get up to three at once. llama.cpp divides its context (`-c`) among the slots unless it shares it (`--kv-unified`); MinAgent follows the size that the server reports.
+
 ## Background processes
 
 For a server or a long build, the model runs a command with `background: true`. It gets the output of the first two seconds and an id, and then reads the new output, waits up to 60 seconds at a time, or stops the process with `check_process`. Starting one needs the same approval as any command; allowing a command always does not allow it in the background.
@@ -251,6 +257,7 @@ The model can use these built-in tools; directory listings and file changes stay
 - `read_file`: read a specifically named UTF-8 text file inside or outside the workspace, or a supported image when image input is enabled. It cannot list directories. Text output is limited to 300 lines and 48 KiB. For a long line, use the returned `offset` and `column` to continue within that line.
 - `list_directory`: list immediate files and subdirectories, including hidden entries, without recursion. It defaults to the workspace root and 500 entries; pass a workspace-relative `path` or a larger `limit` when needed. Output is capped at 50 KiB and 10,000 entries; symbolic links are shown but never followed.
 - `search_files`: search text files recursively and return `path:line: text` matches. `pattern` is plain case-insensitive text by default; set `regex` for a JavaScript regular expression and `case_sensitive` to match case. Narrow with a directory or file `path`, and with `glob`: a pattern without `/` such as `*.mjs` filters file names, one with `/` such as `src/**/*.test.mjs` matches workspace-relative paths. It returns 100 matching lines by default (up to 500), with output capped at 48 KiB and 10,000 scanned files. Generated directories, links, binary or non-UTF-8 files, and files over 1 MiB are skipped. Regular expressions run in a worker thread; if one takes longer than 3 seconds on a file, the search stops with an error instead of blocking MinAgent.
+- `explore`: investigate questions with read-only [subagents](#subagents).
 - `find_files`: find files and directories by name, recursively. `pattern` is case-insensitive name text or a glob such as `*.test.mjs`; with a `/` it matches workspace-relative paths, such as `src/**/config*`. Optional `path` (directory), `type` (`file`, `directory`, or `any`), and `limit` (200 by default, up to 1,000). Generated directories and links are skipped; at most 10,000 entries are checked and output is capped at 48 KiB.
 - `edit_file`: replace a unique text block in an existing file with `old_text`/`new_text`, or pass `edits` (up to 50 `{ old_text, new_text }` items) to make several replacements in order; if any of them fails, nothing is written. An exact match is tried first. If there is none, MinAgent also accepts the same text with the file's CRLF line endings, then whole lines that differ only in trailing whitespace, and finally whole lines that differ only in indentation, in which case the replacement is reindented to the file's indentation. The match must still be unique, and the result tells the model when a tolerant match was used. When no match is found, the error names the longest run of `old_text` lines that does appear in the file and the first line where they differ (for example, the file has `</body>` where `old_text` has `</body`), so the model can correct the text without rereading; if `old_text` copies most of the file, the error recommends `write_file` instead.
 - `write_file`: create or atomically replace a UTF-8 file and its missing parent directories.
@@ -326,6 +333,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/cli.mjs`: command-line options.
 - `src/worktree.mjs`: the Git copy behind `--worktree`.
 - `src/command-scope.mjs`: finds references outside the working directory in a command, for YOLO mode.
+- `src/explore.mjs`: the subagents behind `explore`.
 - `src/background.mjs`: the processes behind `background: true` and `check_process`.
 - `src/sandbox.mjs` and `src/sandbox-runner.py`: the command sandbox; the second one runs inside Linux.
 - `src/persistent.mjs`: the loop behind `/persistent`.
@@ -350,7 +358,7 @@ Run `node --test` from the MinAgent directory. The tests use Node.js built-ins a
 
 ## Model evaluation
 
-`node scripts/evaluate.mjs --live` runs eight small tasks and seven harder ones against the endpoint and model in the MinAgent `.env`, each in its own temporary workspace that is deleted afterwards, with the same tools, plan-mode guard, and read evidence as the terminal agent (no skills or MCP). The tasks marked with * also offer `run_terminal` and run the model's commands without asking, except those that name a place outside the temporary workspace:
+`node scripts/evaluate.mjs --live` runs eight small tasks and eight harder ones against the endpoint and model in the MinAgent `.env`, each in its own temporary workspace that is deleted afterwards, with the same tools, plan-mode guard, and read evidence as the terminal agent (no skills or MCP). The tasks marked with * also offer `run_terminal` and run the model's commands without asking, except those that name a place outside the temporary workspace:
 
 | Task | Mode | Checks |
 | --- | --- | --- |
@@ -367,10 +375,11 @@ Run `node --test` from the MinAgent directory. The tests use Node.js built-ins a
 | `repeated-blocks` | build | Hard: two exact edits among 150 nearly identical functions |
 | `feature-from-spec` * | build | Hard: implements a document with many rules, and the option that uses it |
 | `layered-failures` * | build | Hard: each fixed error uncovers the next |
+| `wide-review` | plan | Hard: finds the unsafe services among 40 files, where names mislead |
 | `settings-trace` | plan | Hard: follows layered settings through the code, with an outdated README |
 | `bug-report` * | build | Hard: a bug in two places from a user's report, plus a test that catches it |
 
-The harder tasks are checked with code that the model does not see, so satisfying only the visible tests does not pass. `--hard` runs only them.
+The harder tasks are checked with code that the model does not see, so satisfying only the visible tests does not pass. `--hard` runs only them. `--explore` also offers the `explore` tool in every task: run the same tasks with and without it, and compare `passed`, `largestPromptTokens` (the main conversation), `promptTokens` (everything), and time.
 
 `--task name[,name...]` runs only those tasks. Progress goes to stderr and a JSON report to stdout: per task, whether it passed, rounds, tool calls, tool errors, edits refused for missing reads, repeated reads, plan-mode violations, tokens (`usageAvailable` says whether the endpoint reported them), time, and `trace`: each tool call with its round, target, and error. A failed task also includes the end of the model's `answer`. The exit code is 1 when a task fails. Variables in the environment override `.env`, for example `OPENAI_MODEL=other-model`. Keep the model, quantization, and sampling fixed when comparing runs; the tasks measure specific behaviors, not overall model quality. `node --test` never sends live requests.
 
