@@ -11,6 +11,7 @@ import { redactLikelySecrets } from "./secrets.mjs";
 import { buildBaseSystemPrompt, composeSystemPrompt } from "./system-prompt.mjs";
 import { BUILTIN_TOOLS, createToolRunner, PLAN_MODE_TOOLS, RUN_TERMINAL_TOOL, toolsForMode } from "./tools.mjs";
 import { runTerminalCommand } from "./terminal-command.mjs";
+import { createTodoList } from "./todos.mjs";
 import { createWorkspaceAccess } from "./workspace.mjs";
 
 const MAX_EVALUATION_ROUNDS = 32;
@@ -138,9 +139,10 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 				async runTerminalCommand(args) {
 					if (!task.terminal) throw new Error("run_terminal is not available in this evaluation.");
 					const outside = outsideReference(String(args.command), root);
-					if (outside) return `Permission denied by the user. Commands may not refer to ${outside}, which is outside the workspace.`;
-					return runTerminalCommand(args, { terminalMode: "auto", terminalCommandShell: COMMAND_SHELL, rootDirectory: root, signal, startBackground: (command) => backgroundProcesses.start(command, { shell: COMMAND_SHELL, cwd: root, signal }) });
+					if (outside) throw new Error(`Commands may not refer to ${outside}, which is outside the workspace. The command was not run.`);
+					return runTerminalCommand(args, { terminalMode: "auto", terminalCommandShell: COMMAND_SHELL, rootDirectory: root, signal, workspaceName: "evaluation", startBackground: (command) => backgroundProcesses.start(command, { shell: COMMAND_SHELL, cwd: root, signal }) });
 				},
+				todoList: createTodoList(),
 				checkProcess: (args) => backgroundProcesses.check(args, { signal }),
 				getAgentMode: () => task.mode,
 				getInputModalities: () => ["text"],
@@ -187,7 +189,7 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 					return result;
 				},
 				onToolResult(name, args, result) {
-					const subject = String(args?.path ?? args?.pattern ?? args?.command ?? args?.id ?? "").replace(/\s+/g, " ").slice(0, 100);
+					const subject = [args?.pattern, args?.path, args?.command, args?.id].filter((value) => typeof value === "string").join(" in ").replace(/\s+/g, " ").slice(0, 200);
 					const failed = typeof result === "string" && result.startsWith("Error:");
 					stats.trace.push(`${stats.rounds}: ${name} ${subject}${failed ? ` -> ${redactLikelySecrets(result).slice(0, 160)}` : ""}`);
 					if (typeof result !== "string" || !result.startsWith("Error:")) return;
@@ -196,6 +198,8 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 				},
 			});
 			stats.passed = Boolean(await task.check(root, answer ?? ""));
+			// The end of a wrong answer shows whether the model misread a result or the check is too strict.
+			if (!stats.passed) stats.answer = redactLikelySecrets(String(answer ?? "")).slice(-1000);
 		} catch (error) {
 			signal?.throwIfAborted();
 			stats.error = redactLikelySecrets(error instanceof Error ? error.message : String(error));

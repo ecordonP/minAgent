@@ -361,7 +361,7 @@ function runTerminalCommand(args) {
 	}
 	return executeTerminalCommand(args, {
 		terminalMode: commandMode, terminalCommandShell, rootDirectory, interactiveTerminal: interactiveTerminal ? approvalTerminal : null, print, uiPrint, uiText,
-		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal, sandbox,
+		approvedCommands: approvals.terminalCommands, signal: activeModelOperationController?.signal, sandbox, workspaceName,
 		startBackground: (command) => backgroundProcesses.start(command, { shell: terminalCommandShell, cwd: rootDirectory, sandbox, signal: activeModelOperationController?.signal }),
 	});
 }

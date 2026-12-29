@@ -764,6 +764,20 @@ test("run_terminal lets a long command finish and keeps the start and end of its
 	assert.equal(commandOutputText("\u001b[31mred\u001b[0m\r\n10%\r50%\r100%\ndone\r\r\n"), "red\n100%\ndone\n");
 });
 
+test("run_terminal explains commands that cmd.exe or the workspace root would silently break", { skip: process.platform !== "win32" }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "minagent-cmd-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const questions = [];
+	const options = { terminalMode: "ask", terminalCommandShell: "C:\\Windows\\system32\\cmd.exe", rootDirectory: root, workspaceName: "project", print: () => {}, uiPrint: () => {}, uiText: (text) => text, interactiveTerminal: { question: async (text) => { questions.push(text); return "y"; } } };
+	await assert.rejects(runTerminalCommand({ command: 'node -e "\nconsole.log(1)\n"' }, options), /only the first line.*was not run/);
+	assert.equal(questions.length, 0, "refused before asking");
+	assert.match((await runShellCommand("echo one\r\necho two", { shell: "cmd.exe", cwd: root })).startError, /only the first line/);
+	const auto = { ...options, terminalMode: "auto" };
+	assert.equal(await runTerminalCommand({ command: "echo one\n" }, auto), "Exit code: 0\none");
+	assert.match(await runTerminalCommand({ command: "cd project && echo x" }, auto), /already start in the workspace root, project; run it again without cd/);
+	assert.doesNotMatch(await runTerminalCommand({ command: "cd other && echo x" }, auto), /already start/);
+});
+
 test("the command time limit holds when a background process keeps the output open", { timeout: 20_000 }, async () => {
 	const background = "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12000)'], { detached: true, stdio: 'inherit' }).unref(); console.log('started')";
 	const startedAt = performance.now();

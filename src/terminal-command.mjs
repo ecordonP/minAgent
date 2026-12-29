@@ -25,12 +25,21 @@ export function commandOutputText(value) {
 	return safeTerminalText(stripVTControlCharacters(value).replace(/\r+\n/g, "\n").replace(/[^\n]*\r(?=[^\n])/g, ""));
 }
 
+// cmd.exe runs only the first line of a command and reports success, so the rest would be lost without a sign.
+function multilineError(command, { shell, sandbox }) {
+	return !sandbox && /(?:^|[\\/])cmd(?:\.exe)?$/i.test(shell ?? "") && /[\r\n]/.test(command.trim())
+		? "cmd.exe runs only the first line of a command, so this one was not run. Use one line, with && between commands; for code of several lines, write it to a file and run the file."
+		: "";
+}
+
 export async function runTerminalCommand(args, {
-	terminalMode, terminalCommandShell, rootDirectory, interactiveTerminal, print, uiPrint, uiText, approvedCommands, signal, sandbox, startBackground,
+	terminalMode, terminalCommandShell, rootDirectory, interactiveTerminal, print, uiPrint, uiText, approvedCommands, signal, sandbox, startBackground, workspaceName,
 }) {
 	if (terminalMode === "off") throw new Error("Terminal access is disabled by TERMINAL_MODE.");
 	if (typeof args.command !== "string" || !args.command.trim()) throw new Error("command must be a non-empty string.");
 	if (args.command.length > 20_000) throw new Error("command is longer than the 20,000 character limit.");
+	const multiline = multilineError(args.command, { shell: terminalCommandShell, sandbox });
+	if (multiline) throw new Error(multiline);
 	const timeoutSeconds = commandTimeoutSeconds(args.timeout_seconds);
 	const background = args.background === true || args.background === "true";
 	// Allowing a command that ends does not allow leaving it running.
@@ -57,6 +66,9 @@ export async function runTerminalCommand(args, {
 	});
 	if (result.startError) return `Could not start the command: ${result.startError}`;
 	const notes = [];
+	// File tools accept paths that start with the workspace name, so models try to enter that folder.
+	const entered = args.command.match(/^\s*cd\s+(?:\/d\s+)?["']?(?:\.[\\/])?([^"'&|;\\/]+)/i)?.[1].trim();
+	if (result.exitCode !== 0 && workspaceName && entered?.toLowerCase() === workspaceName.toLowerCase()) notes.push(`Commands already start in the workspace root, ${workspaceName}; run it again without cd.`);
 	if (result.aborted) notes.push("Command stopped by the user.");
 	if (result.timedOut) notes.push(`Command stopped after ${timeoutSeconds} seconds.${timeoutSeconds < MAX_COMMAND_TIMEOUT_SECONDS ? ` If it only needs longer, run it again with a larger timeout_seconds (at most ${MAX_COMMAND_TIMEOUT_SECONDS}).` : ""} If it does not end by itself, such as a server, use background: true.`);
 	if (sandbox && (result.aborted || result.timedOut)) notes.push("Its file changes were discarded.");
@@ -134,6 +146,8 @@ export function createOutputBuffer({ headLimit = 0, outputLimit }) {
 // Resolves { exitCode, signal, output, truncated, timedOut, aborted, outputLeftOpen, startError }; it never rejects.
 // outputLeftOpen: a background process outlived the stopped command and still held its output.
 export function runShellCommand(command, { shell, cwd, timeoutMs = 120_000, headLimit = 0, outputLimit = 64 * 1024, signal, sandbox } = {}) {
+	const multiline = multilineError(command, { shell, sandbox });
+	if (multiline) return Promise.resolve({ exitCode: null, signal: null, output: "", truncated: false, timedOut: false, aborted: false, outputLeftOpen: false, startError: multiline });
 	return new Promise((resolveResult) => {
 		const buffer = createOutputBuffer({ headLimit, outputLimit });
 		let timedOut = false;

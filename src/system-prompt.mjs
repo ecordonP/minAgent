@@ -28,7 +28,7 @@ export function buildBaseSystemPrompt({
 			: "auto; commands run without approval";
 		sections.push({
 			name: "Terminal",
-			content: `Terminal mode: ${mode}. ${sandbox ? describeSandbox(sandbox) : `Commands use user permissions and may access paths outside the workspace. ${describeTerminalEnvironment(terminalCommandShell, platform, env)}`}`,
+			content: `Terminal mode: ${mode}. Commands start in the workspace root, ${workspaceName}; do not cd into it. ${sandbox ? describeSandbox(sandbox) : `Commands use user permissions and may access paths outside the workspace. ${describeTerminalEnvironment(terminalCommandShell, platform, env)}`}`,
 		});
 	}
 	if (skillPromptContext) sections.push({ name: "Skills", content: skillPromptContext });

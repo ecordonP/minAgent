@@ -987,7 +987,7 @@ test("system prompt sections follow settings and session state", () => {
 		platform: "win32", env: { WT_SESSION: "1" },
 	});
 	assert.deepEqual(full.map((section) => section.name), ["Core", "Inventory guidance", "Terminal", "Skills", "MCP"]);
-	assert.equal(full[2].content, "Terminal mode: ask; user approval is required. Commands use user permissions and may access paths outside the workspace. System: Windows; terminal: Windows Terminal; shell: cmd.exe. Use its command syntax.");
+	assert.equal(full[2].content, "Terminal mode: ask; user approval is required. Commands start in the workspace root, demo; do not cd into it. Commands use user permissions and may access paths outside the workspace. System: Windows; terminal: Windows Terminal; shell: cmd.exe. Use its command syntax.");
 	assert.equal(describeTerminalEnvironment("/bin/sh", "linux", {}), "System: Linux; terminal: not detected; shell: sh. Use its command syntax.");
 
 	const composed = composeSystemPrompt(minimal, { agentsContext: "guide", compactedSummary: "summary", workspaceSnapshot: "tree", agentMode: "plan" });
@@ -1430,6 +1430,12 @@ test("model evaluation runs tasks in temporary workspaces with the agent's tools
 		},
 	});
 	assert.equal(server.passed, 1, JSON.stringify(server.results));
+	const continued = await evaluate("fix-failing-test", [
+		{ content: null, tool_calls: [toolCall("o1", "run_terminal", { command: "type C:\\Windows\\win.ini" })] },
+		{ content: null, tool_calls: [toolCall("o2", "update_todos", { todos: [{ content: "fix it", status: "in_progress" }] })] },
+		{ content: "I give up." },
+	]);
+	assert.deepEqual([continued.passed, continued.rounds, continued.toolErrors, continued.answer], [false, 3, 1, "I give up."], "a refused command does not end the task");
 	assert.equal(fixed.passed, true, fixed.error);
 	assert.ok(fixed.offered[0].includes("run_terminal"));
 	assert.equal(unfixed.passed, false);

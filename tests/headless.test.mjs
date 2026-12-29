@@ -113,12 +113,15 @@ test("-p reports failures with exit code 1, also as JSON", async (t) => {
 
 test("commands that refer to a place outside the directory are recognized", () => {
 	const windowsRoot = "C:\\Work\\My App";
-	const inside = ["npm test", "git diff main..HEAD", "git log HEAD~1", "dir /s /b", "msbuild /p:Configuration=Release", "type src\\a.txt > out.txt 2>nul", "curl https://example.com/a", 'type "C:\\Work\\My App\\a.txt"', "cd c:/work/my app && dir", "findstr foo$ a.txt", "node -e \"console.log(1)\""];
+	const inside = ["npm test", "git diff main..HEAD", "git log HEAD~1", "dir /s /b", "msbuild /p:Configuration=Release", "type src\\a.txt > out.txt 2>nul", "curl https://example.com/a", 'type "C:\\Work\\My App\\a.txt"', "cd c:/work/my app && dir", "findstr foo$ a.txt", "node -e \"console.log(1)\"",
+		"node -e \"import('./a.mjs').then((m) => { // Basic units\n console.log(`${m.x}`, { a: 1, b: 2 }, 'x'.replace(/ab/g, '')) })\"", "node --input-type=module -e \"fetch('http://127.0.0.1:1/code')\"", "node -p \"require('C:\\\\Work\\\\My App\\\\a.json')\"", "python -c \"print({ 'c': 1 })\""];
 	for (const command of inside) assert.equal(outsideReference(command, windowsRoot, "win32"), null, command);
-	const outside = ["del C:\\Users\\x", 'type "C:\\Work\\My App2\\a.txt"', "type C:\\Work\\My App\\..\\b.txt", "cd..", "cd ..\\other", "cd\\", "dir \\", "type \\\\server\\share\\a", "D:", "rd /s /q D:", "copy a.txt D:b.txt", "del C^:\\x", 'del C":"\\x', "del %USERPROFILE%\\x", "echo !HOME!", "powershell -c rm $env:TEMP", "powershell ls ~", "ls /c/Users", "start file:///x", "echo x >C:\\x"];
+	const outside = ["del C:\\Users\\x", 'type "C:\\Work\\My App2\\a.txt"', "type C:\\Work\\My App\\..\\b.txt", "cd..", "cd ..\\other", "cd\\", "dir \\", "type \\\\server\\share\\a", "D:", "rd /s /q D:", "copy a.txt D:b.txt", "del C^:\\x", 'del C":"\\x', "del %USERPROFILE%\\x", "echo !HOME!", "powershell -c rm $env:TEMP", "powershell ls ~", "ls /c/Users", "start file:///x", "echo x >C:\\x",
+		"node -e \"fs.rmSync('C:\\\\Users')\"", "node -e \"fs.rmSync('../x')\"", "node -e \"fs.readFileSync(os.homedir() + '/x')\"", "node -e \"console.log(process.env.KEY)\"", "node -e \"f('/c/Users')\"", "node -e \"f('\\\\\\\\server\\\\share')\"", "node -e \"f('%USERPROFILE%')\"",
+		"node -e \"1\" & del D:", "node -e \"a \\\" & type \\secret.txt \\\"\"", "powershell -c \"rm $HOME\"", "node a.mjs D:"];
 	for (const command of outside) assert.notEqual(outsideReference(command, windowsRoot, "win32"), null, command);
-	for (const command of ["npm test > /dev/null 2>&1", "ls -la src/a", "cat /work/app/a.txt", "awk '{print $1}' a"]) assert.equal(outsideReference(command, "/work/app", "linux"), null, command);
-	for (const command of ["cat /etc/passwd", "cat /work/app2/a", "cat ../a", "rm -rf ~", "rm -rf $HOME", "echo ${HOME}", "cat '/etc'/passwd", "cat \\/etc/passwd", "ls /", "x=/etc"]) assert.notEqual(outsideReference(command, "/work/app", "linux"), null, command);
+	for (const command of ["npm test > /dev/null 2>&1", "ls -la src/a", "cat /work/app/a.txt", "awk '{print $1}' a", "node -e 'f(`${x}`) // /x'"]) assert.equal(outsideReference(command, "/work/app", "linux"), null, command);
+	for (const command of ["cat /etc/passwd", "cat /work/app2/a", "cat ../a", "rm -rf ~", "rm -rf $HOME", "echo ${HOME}", "cat '/etc'/passwd", "cat \\/etc/passwd", "ls /", "x=/etc", "node -e 'f(\"/etc/passwd\")'", "node -e \"f('$HOME')\"", "node -e 'f()'; cat /etc/passwd", "bash -c 'rm -rf $HOME'"]) assert.notEqual(outsideReference(command, "/work/app", "linux"), null, command);
 	assert.equal(outsideReference("type a & del C:\\Users\\x", windowsRoot, "win32"), "C:\\Users\\x");
 });
 
