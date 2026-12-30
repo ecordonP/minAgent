@@ -18,7 +18,7 @@ const sourceDirectory = fileURLToPath(new URL("../src", import.meta.url));
 // replies: one { text } or { tool, args } per model request, with finish for another finish_reason; or a function that
 // gets the request body and returns one. typed: lines entered one by one in a pretend terminal. whileAnswering(send, number):
 // types during a request, before its reply.
-async function runMinAgent(t, args, { replies = [], input = "", typed = [], env = {}, files = {}, setup = () => {}, whileAnswering } = {}) {
+async function runMinAgent(t, args, { replies = [], input = "", typed = [], env = {}, files = {}, setup = () => {}, whileAnswering, models } = {}) {
 	const root = await mkdtemp(join(tmpdir(), "minagent-headless-test-"));
 	const workspace = join(root, "workspace");
 	await mkdir(workspace);
@@ -29,6 +29,11 @@ async function runMinAgent(t, args, { replies = [], input = "", typed = [], env 
 	const server = createServer(async (request, response) => {
 		let body = "";
 		for await (const chunk of request) body += chunk;
+		if (models && request.url.endsWith("/models")) {
+			response.writeHead(200, { "Content-Type": "application/json" });
+			response.end(JSON.stringify({ data: models.map((id) => ({ id })) }));
+			return;
+		}
 		if (!request.url.endsWith("/chat/completions")) {
 			response.writeHead(404);
 			response.end();
@@ -73,7 +78,12 @@ async function runMinAgent(t, args, { replies = [], input = "", typed = [], env 
 			seen = stdout.length;
 			await new Promise((resolve) => setTimeout(resolve, 400));
 		}
-		child.stdin.write(line);
+		// Several keys, such as an arrow, are sent one by one.
+		for (const key of [line].flat()) {
+			child.stdin.write(key);
+			if (Array.isArray(line)) await new Promise((resolve) => setTimeout(resolve, key === "\u001b" ? 700 : 60));
+		}
+		if (line.at(-1) === "\u001b") continue;
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		child.stdin.write("\r");
 	}
@@ -324,4 +334,17 @@ test("messages written while the model works are queued, and never answer a ques
 	assert.deepEqual(result.requests.map(question), ["start", "one", "two", "y"], result.stdout);
 	assert.match(result.requests[2].messages.filter((message) => message.role === "tool").at(-1).content, /^Permission denied by the user/);
 	await assert.rejects(readFile(join(result.workspace, "ran.txt")), /ENOENT/);
+});
+
+test("/model opens a list: the arrows and Enter choose, Esc keeps the current model", async (t) => {
+	const { exitCode, stdout, stderr, requests } = await runMinAgent(t, [], {
+		models: ["fake", "second", "third"],
+		typed: ["/model ", ["\u001b[B", "x", "\u001b[B"], "one", "/model ", ["\u001b[A", "\u001b"], "two", "/exit"],
+		replies: [{ text: "a" }, { text: "b" }],
+	});
+	assert.equal(exitCode, 0, stderr);
+	assert.deepEqual(requests.map((request) => [request.model, request.messages.at(-1).content]), [["third", "one"], ["third", "two"]], stdout);
+	assert.match(stdout, /The model stays the same/);
+	assert.match(stdout, /\u001b\[1;39r/, "the last row is kept for the status bar");
+	assert.ok(stdout.lastIndexOf("\u001b[r") > stdout.lastIndexOf("\u001b[1;39r"), "the whole screen scrolls again after exit");
 });

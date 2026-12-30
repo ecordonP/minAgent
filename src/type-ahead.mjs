@@ -70,6 +70,14 @@ export function createTypeAhead({ stdout, terminal, onSubmit }) {
 			return active;
 		},
 		begin,
+		// Puts the cursor back in the draft after something was drawn elsewhere: undefined without a draft, null if its position
+		// is not known.
+		get cursorSequence() {
+			if (!active) return undefined;
+			if (rows > RESERVED_ROWS) return null;
+			const position = terminal.getCursorPos();
+			return `\u001b8\u001b[0m\u001b[${1 + position.rows}B\r${position.cols > 0 ? `\u001b[${position.cols}C` : ""}`;
+		},
 		// Called after each key, to know how many rows the draft has taken.
 		track() {
 			if (active) rows = Math.max(rows, measureSubmittedInputRows(terminal, terminal.line, promptWidth, stdout.columns || 80));

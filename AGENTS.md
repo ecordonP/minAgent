@@ -33,6 +33,7 @@ MinAgent/
 │   ├── agent-turn.mjs      # runAgentTurn(): model/tool loop for one turn, UI via callbacks
 │   ├── repeat-guard.mjs    # createRepeatGuard(): identical calls without progress are warned about, then refused
 │   ├── tool-arguments.mjs # invalidArgumentsError(): checks a call against its schema before it runs
+│   ├── status-bar.mjs     # createStatusBar(): fixed last row of the terminal
 │   ├── type-ahead.mjs     # createTypeAhead(): messages written while the model works
 │   ├── model-output.mjs    # findTextToolCalls() and createRepetitionDetector(): calls written as text, endless repetition
 │   ├── diff.mjs            # Line diffs shown after edit_file/write_file
@@ -71,6 +72,7 @@ MinAgent/
     ├── core.test.mjs
     ├── resilience.test.mjs # Repeated calls, calls written as text, endless output, pinned requests
     ├── tool-arguments.test.mjs
+    ├── status-bar.test.mjs
     ├── worktree.test.mjs   # Real Git repositories in temporary folders
     ├── explore.test.mjs    # Subagents with scripted completions
     ├── background.test.mjs # Real background processes
@@ -113,6 +115,8 @@ MinAgent/
 - The conversation is saved by `saveCurrentSession()` after each turn, `/compact`, `/init`, `/new`, and `/resume`.
 - `!command`: `parseUserCommand()` is checked in `main()` before slash commands; `runUserShellCommand()` runs it through `runUserCommand()` (`user-command.mjs`, `runShellCommand()`, 300 s, no approval, any mode), prints the output, and pushes its `note` (last 8 KiB, `redactLikelySecrets()`) to `pendingModelNotes`.
 - `Esc` aborts `activeModelOperationController` during any operation except while `approvalPending` (questions go through `approvalTerminal`). `run_terminal` and MCP calls (`getSignal` in `createToolRunner()`) receive its signal. A stopped `runShellCommand()` returns after `STOP_GRACE_MS` even if a background process holds its output (`outputLeftOpen`).
+- Status bar: `createStatusBar()` (`status-bar.mjs`) keeps the last row out of the scroll region and wraps `stdout.write` to redraw it after anything that erases to the end of the screen; `statusBarText()` is polled every 500 ms, so state changes need no call. The terminal has one saved cursor position: a draft uses it (`typeAhead.cursorSequence`), so do not use `ESC 7` elsewhere.
+- `/model` list: `chooseModel()` sets `modelSelector`, whose keys `keypressCapture()` handles before any other.
 - Message queue: `createTypeAhead()` (`type-ahead.mjs`). With no question open (`promptActive` and `approvalPending` false), a typed character opens a draft: an ordinary readline line, while `stdout.write` holds everything else. Readline writes through `createReadlineOutput()`, which is never held. Questions go through `approvalTerminal`, which waits for `settled()`; `main()` takes `queuedMessages` before it asks for input.
 - Input history: `createInterface({ history, historySize, removeHistoryDuplicates })` loads `.minagent/history/<workspaceKey>.json` (`input-history.mjs`); the readline `history` event saves it, first dropping the newest entry when `promptActive` is false (approval answers). Entries keep readline's own multiline format.
 - Plan handoff: successful `write_plan` calls are recorded in `plansWrittenInPlanMode`; the switch-to-build note in `prepareUserMessage()` names them, then the set is cleared (also by `/new`).
@@ -168,7 +172,7 @@ MinAgent/
 | `/compact [instructions]` | Summarize history older than the recent window (~20,000 tokens, or 1/8 of the context window if smaller) |
 | `/init [focus]` | Build a one-time inventory, read up to 24 files, and create or update `AGENTS.md` |
 | `/undo` | Revert the model's file changes from the most recent turn that changed files; repeatable |
-| `/model [id\|number]`, `/models` | Show the current model and the endpoint's `/models` list, or switch model for this process |
+| `/model [id\|number]`, `/models` | Choose from the endpoint's `/models` list with the arrows, or switch model for this process |
 | `/skills` | Loaded skills, searched directories, and skill warnings (or how to enable skills) |
 | `/mcp` | MCP servers with transport, status and error, their tools, "always" approvals, and warnings |
 | `/localhost [on\|off\|ports]` | Let sandboxed commands reach servers on this computer (off at startup) |

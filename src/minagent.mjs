@@ -17,6 +17,7 @@ import { safeTerminalText, terminalTextWidth } from "./terminal-text.mjs";
 import { MAX_TOOL_CALLS_PER_RESPONSE, assistantText, runAgentTurn } from "./agent-turn.mjs";
 import { invalidArgumentsError } from "./tool-arguments.mjs";
 import { createReadlineOutput, createTypeAhead } from "./type-ahead.mjs";
+import { createStatusBar, joinStatusParts } from "./status-bar.mjs";
 import { measureSubmittedInputRows } from "./readline-adapter.mjs";
 import { createTerminalRendering } from "./markdown-terminal.mjs";
 import { collectProjectEssentials } from "./init-project.mjs";
@@ -143,6 +144,7 @@ const {
 	showAutocompletePanel,
 	hideAutocompletePanel,
 	clearAutocompletePanelAfterSubmit,
+	clearSelection,
 } = ui;
 let workspaceSnapshot = "";
 let agentsContext = "";
@@ -157,6 +159,9 @@ let interactiveTerminal;
 // Messages written while the model works, sent in order when it finishes.
 let typeAhead;
 const queuedMessages = [];
+let statusBar;
+// The open /model list; its keys are handled in main().
+let modelSelector = null;
 // Aborted when the terminal closes (Ctrl+C): readline leaves a pending question() unsettled then, which would skip
 // the cleanup in main().
 const terminalClosed = new AbortController();
@@ -496,7 +501,27 @@ function todoProgress() {
 	return { done: items.filter((item) => item.status === "completed").length, total: items.length };
 }
 
+function statusBarText(width) {
+	const { used, percent } = contextUsage();
+	const state = approvalPending ? "question" : promptActive ? "ready" : "working";
+	const part = (text, color, bold) => ({ text, styled: uiText(text, color, bold) });
+	return joinStatusParts([
+		part(` ${t(`status.${state}`)}`, { question: "warning", ready: "added", working: "cyan" }[state], true),
+		...(queuedMessages.length > 0 ? [part(t("queue.count", { count: queuedMessages.length }), "warning")] : []),
+		part(modelLabel(), "pale", true),
+		part(t("status.context", { used: tokenCount(used), window: tokenCount(budget.contextWindow), percent: percent.toFixed(1), meter: usageMeter(percent, 10) }), percent >= 75 ? "warning" : "cyan"),
+		...(todoList.items.length > 0 ? [part(t("status.tasks", todoProgress()).trim(), "muted")] : []),
+		...(backgroundProcesses.running.length > 0 ? [part(t("status.processes", { count: backgroundProcesses.running.length }).trim(), "muted")] : []),
+		...(changeView.statusHint() ? [part(changeView.statusHint().trim(), "cyan")] : []),
+		part(t("status.modes", { input: inputModalities.join("+"), terminal: terminalModeLabel(), approval: editApprovalLabel() }), "muted"),
+	], width, terminalTextWidth, part(" · ", "muted"));
+}
+
 function printTurnStatus() {
+	if (statusBar?.shown) {
+		print("");
+		return;
+	}
 	const { used, percent } = contextUsage();
 	const changeHint = changeView.statusHint();
 	ui.printTurnStatus({
@@ -563,7 +588,7 @@ const slashCommands = [
 		name: "model",
 		aliases: ["models"],
 		descriptionKey: "command.model",
-		run: (argument) => (argument ? switchModel(argument) : printAvailableModels()),
+		run: (argument) => (argument ? switchModel(argument) : chooseAvailableModel()),
 	},
 	{
 		name: "skills",
@@ -736,7 +761,7 @@ async function undoLastTurnChanges() {
 	if (checkpoints.undoableTurns > 0) uiPrint(uiText(t("undo.earlier", { count: checkpoints.undoableTurns }), "muted"));
 }
 
-async function printAvailableModels() {
+async function chooseAvailableModel() {
 	print("");
 	const label = modelLabel();
 	const configured = label === model ? "" : ` ${uiText(t("model.requestedAs", { model: safeTerminalText(model) }), "muted")}`;
@@ -752,11 +777,36 @@ async function printAvailableModels() {
 		uiPrint(uiText(t("model.noneListed"), "muted"));
 		return;
 	}
-	uiPrint(uiText(t("model.listTitle"), "magenta", true));
-	models.forEach((id, index) => {
-		const marker = id === model || id === label ? uiText("●", "cyan", true) : " ";
-		uiPrint(`  ${uiText(String(index + 1).padStart(2), "cyan", true)} ${marker} ${uiText(safeTerminalText(id), "pale")}`);
-	});
+	const current = models.findIndex((id) => id === model || id === label);
+	const chosen = await chooseModel(models, current);
+	if (terminalClosed.signal.aborted) return;
+	if (!chosen || chosen === models[current]) uiPrint(uiText(t("model.unchanged"), "muted"));
+	else await switchModel(chosen);
+}
+
+// Shows the list above a question; keypressCapture() in main() moves through it. Resolves to the model, or null after Esc.
+async function chooseModel(models, current) {
+	await typeAhead.settled(t("queue.questionWaits"));
+	const canceled = new AbortController();
+	approvalPending = true;
+	try {
+		const answer = interactiveTerminal.question(t("model.choose"), { signal: AbortSignal.any([terminalClosed.signal, canceled.signal]) });
+		modelSelector = {
+			kind: "model",
+			candidates: models.map((id, index) => ({ value: id, label: `${index === current ? "●" : " "} ${String(index + 1).padStart(2)} ${id}` })),
+			totalMatches: models.length,
+			selectedIndex: Math.max(0, current),
+			cancel: () => canceled.abort(),
+		};
+		showAutocompletePanel(interactiveTerminal, modelSelector, false);
+		return await answer;
+	} catch {
+		return null;
+	} finally {
+		modelSelector = null;
+		approvalPending = false;
+		if (!terminalClosed.signal.aborted) clearSelection();
+	}
 }
 
 async function switchModel(reference) {
@@ -1781,6 +1831,10 @@ async function main() {
 		}
 		// Up/Down at the prompt recall earlier inputs, also from previous runs in this workspace.
 		const inputHistory = createInputHistory(join(applicationRoot, ".minagent", "history", `${workspaceKey(projectDirectory)}.json`));
+		// Before readline, so that everything it writes also passes through the bar.
+		statusBar = createStatusBar({ stdout, getText: statusBarText, getDraftCursor: () => typeAhead?.cursorSequence });
+		statusBar.start();
+		process.once("exit", statusBar.stop);
 		const terminal = createInterface({
 			input: stdin,
 			output: createReadlineOutput(stdout),
@@ -1858,7 +1912,24 @@ async function main() {
 			autocompleteState = next;
 			autocompletePanelVisible = showAutocompletePanel(terminal, next, autocompletePanelVisible);
 		};
+		const dropKey = (key) => Object.assign(key ?? {}, { name: "unbound", ctrl: true, meta: false, shift: false });
 		const keypressCapture = (character, key) => {
+			if (modelSelector) {
+				if (key?.ctrl && ["c", "d"].includes(key.name)) return;
+				const pasted = handlePastedInput(key, character, terminal, pasteState);
+				const step = { up: -1, down: 1 }[key?.name];
+				if (!pasted && (key?.name === "return" || key?.name === "enter")) {
+					terminal.line = modelSelector.candidates[modelSelector.selectedIndex].value;
+					terminal.cursor = terminal.line.length;
+					return;
+				}
+				if (step) {
+					modelSelector.selectedIndex = (modelSelector.selectedIndex + step + modelSelector.candidates.length) % modelSelector.candidates.length;
+					showAutocompletePanel(terminal, modelSelector, true);
+				} else if (key?.name === "escape") modelSelector.cancel();
+				dropKey(key);
+				return;
+			}
 			// Ctrl+O toggles the change view; the key is renamed so readline ignores it.
 			if (key?.ctrl && !key.meta && key.name === "o") {
 				key.name = "unbound";
@@ -1868,17 +1939,16 @@ async function main() {
 			// Without an open question, typing starts a message for the queue. Esc discards it; keys that would only disturb the
 			// output are dropped.
 			if (!promptActive && !approvalPending) {
-				const drop = () => Object.assign(key ?? {}, { name: "unbound", ctrl: true, meta: false, shift: false });
 				if (typeAhead.active) {
 					if (key?.name === "escape") {
-						drop();
+						dropKey(key);
 						typeAhead.discard();
 						return;
 					}
 				} else if (key?.name === "paste-start" || (!key?.ctrl && !key?.meta && /^\P{C}/u.test(character ?? ""))) {
 					typeAhead.begin(t("queue.prompt"));
 				} else if (key?.name !== "escape" && !(key?.ctrl && ["c", "d"].includes(key.name))) {
-					drop();
+					dropKey(key);
 					return;
 				}
 			}
@@ -2050,6 +2120,7 @@ async function main() {
 			stdin.removeListener("keypress", keypressCapture);
 			stdin.removeListener("keypress", onKeypress);
 			terminal.close();
+			statusBar.stop();
 		}
 	} finally {
 		await backgroundProcesses.stopAll();

@@ -1,0 +1,54 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { createStatusBar, joinStatusParts } from "../src/status-bar.mjs";
+
+test("the status bar is redrawn after an erase and a resize, keeps an open draft's cursor, and leaves the screen as it was", async () => {
+	let output = "";
+	const write = (chunk) => { output += chunk; return true; };
+	const stdout = Object.assign(new EventEmitter(), { rows: 20, columns: 40, write });
+	let draftCursor;
+	const bar = createStatusBar({ stdout, getText: (width) => `bar ${width}`, getDraftCursor: () => draftCursor });
+	const written = () => { const text = output; output = ""; return text; };
+	const line = "\u001b[20;1H\u001b[0m\u001b[2Kbar 39\u001b[0m";
+	bar.start();
+	assert.ok(written().endsWith(`\u001b[1;19r\u001b8\u001b7${line}\u001b8`));
+	stdout.write("text");
+	await nextTurn();
+	assert.equal(written(), "text", "ordinary output does not redraw it");
+	stdout.write("\u001b[0J");
+	stdout.write("\u001b[2J");
+	await nextTurn();
+	assert.equal(written(), `\u001b[0J\u001b[2J\u001b7${line}\u001b8`);
+	draftCursor = "<draft>";
+	stdout.write("\u001b[J");
+	await nextTurn();
+	assert.equal(written(), `\u001b[J${line}<draft>`, "the draft owns the saved cursor position");
+	draftCursor = null;
+	stdout.write("\u001b[J");
+	await nextTurn();
+	assert.equal(written(), "\u001b[J");
+	draftCursor = undefined;
+	stdout.rows = 8;
+	stdout.emit("resize");
+	assert.equal(bar.shown, false, "no room for it in a very low window");
+	written();
+	stdout.rows = 20;
+	stdout.emit("resize");
+	assert.equal(bar.shown, true);
+	written();
+	bar.stop();
+	bar.stop();
+	assert.equal(written(), "\u001b7\u001b[r\u001b[20;1H\u001b[0m\u001b[2K\u001b8");
+	assert.equal(stdout.write, write);
+	assert.equal(stdout.listenerCount("resize"), 0);
+});
+
+test("the status bar drops the last parts when they do not fit", () => {
+	const parts = ["aaaa", "bbbb", "cccc"].map((text) => ({ text, styled: `<${text}>` }));
+	const join = (width) => joinStatusParts(parts, width, (text) => text.length, { text: " · ", styled: " · " });
+	assert.equal(join(18), "<aaaa> · <bbbb> · <cccc>");
+	assert.equal(join(17), "<aaaa> · <bbbb>");
+	assert.equal(join(3), "");
+});

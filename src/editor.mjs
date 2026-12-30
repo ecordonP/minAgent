@@ -8,7 +8,7 @@ const AUTOCOMPLETE_MAX_ITEMS = AUTOCOMPLETE_PANEL_ROWS - 2;
 const NAVIGATION_KEYS = new Set(["up", "down", "left", "right", "home", "end", "pageup", "pagedown", "delete", "backspace", "escape"]);
 
 export function formatAutocompletePanel(state, { columns = 80, useColor = false, uiText = (value) => value } = {}) {
-	const title = t(state.kind === "file" ? "autocomplete.files" : "autocomplete.commands");
+	const title = t(`autocomplete.${{ file: "files", model: "models" }[state.kind] ?? "commands"}`);
 	const matches = state.totalMatches === 1 ? t("autocomplete.match") : t("autocomplete.matches", { count: state.totalMatches });
 	const lines = [uiText(`  ┌─ ${title} · ${matches}`, state.kind === "file" ? "cyan" : "magenta", true)];
 	const firstVisibleIndex = Math.max(0, Math.min(
@@ -30,7 +30,7 @@ export function formatAutocompletePanel(state, { columns = 80, useColor = false,
 			? (useColor ? `\u001b[48;2;32;93;112;38;2;226;239;241m${safeTerminalText(option)}\u001b[0m` : option)
 			: uiText(option, "muted"));
 	}
-	lines.push(uiText(t("autocomplete.help"), "muted"));
+	lines.push(uiText(t(state.kind === "model" ? "autocomplete.chooseHelp" : "autocomplete.help"), "muted"));
 	return lines;
 }
 

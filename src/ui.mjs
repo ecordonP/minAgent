@@ -185,6 +185,11 @@ export function createUi({ stdout, getUseColor }) {
 		stdout.write("\u001b[1B\r");
 	}
 
+	// Removes the panel and the question under it once the question has ended.
+	function clearSelection() {
+		stdout.write(`\r\u001b[${AUTOCOMPLETE_PANEL_ROWS + 1}A\u001b[0J`);
+	}
+
 	return {
 		print,
 		uiText,
@@ -200,5 +205,6 @@ export function createUi({ stdout, getUseColor }) {
 		showAutocompletePanel,
 		hideAutocompletePanel,
 		clearAutocompletePanelAfterSubmit,
+		clearSelection,
 	};
 }
