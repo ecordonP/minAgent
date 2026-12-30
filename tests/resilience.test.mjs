@@ -44,7 +44,7 @@ test("a repeated command is warned about, then refused, and finally ends the tur
 		[...Array.from({ length: REPEAT_LIMIT + MAX_REPEAT_BLOCKS }, () => call("run_terminal", { command: "npm test" })), text("I am blocked.")],
 		async () => {
 			runs += 1;
-			return `Exit code: 1\nfailed (${runs}.5ms)`;
+			return `Exit status: 1\nfailed (${runs}.5ms)`;
 		},
 	);
 	assert.equal(runs, REPEAT_LIMIT);
@@ -62,10 +62,10 @@ test("the repeat guard starts again after progress and never refuses MCP tools o
 	const run = (name, args, result) => guard.check(name, args, 0) ?? guard.record(name, args, result, 0);
 	const testCommand = { command: "node --test" };
 	for (let round = 0; round < 6; round += 1) {
-		assert.equal(run("run_terminal", testCommand, "Exit code: 1"), "Exit code: 1", "running the tests after each edit is fine");
+		assert.equal(run("run_terminal", testCommand, "Exit status: 1"), "Exit status: 1", "running the tests after each edit is fine");
 		run("edit_file", { path: "a", old_text: String(round), new_text: "x" }, "Edited a");
 	}
-	for (let round = 0; round < 8; round += 1) assert.equal(run("run_terminal", { command: "date" }, `Exit code: 0\n${round}`), `Exit code: 0\n${round}`);
+	for (let round = 0; round < 8; round += 1) assert.equal(run("run_terminal", { command: "date" }, `Exit status: 0\n${round}`), `Exit status: 0\n${round}`);
 	for (let round = 0; round < 8; round += 1) assert.match(run("mcp_browser_click", { ref: "next" }, "Clicked"), /^Clicked/);
 	assert.equal(guard.exhausted, false);
 
@@ -88,7 +88,7 @@ test("the repeat guard notices two calls that alternate, and a reread returns ch
 	for (let round = 0; round < 8; round += 1) {
 		const args = { command: round % 2 ? "b" : "a" };
 		if (guard.check("run_terminal", args, round)) refused += 1;
-		else guard.record("run_terminal", args, `Exit code: 0\n${args.command}`, round);
+		else guard.record("run_terminal", args, `Exit status: 0\n${args.command}`, round);
 	}
 	assert.ok(refused > 0);
 	const read = (result) => guard.record("read_file", { path: "x" }, result, 20);
@@ -109,7 +109,7 @@ test("results removed by compaction can be asked for again", async () => {
 		requestCompletion: async (signal) => ({ ...await client.complete(messages, { withTools: true, signal }), streamed: false }),
 		async executeTool() {
 			runs += 1;
-			return "Exit code: 0\nfile";
+			return "Exit status: 0\nfile";
 		},
 	});
 	assert.equal(answer, "Done.");
@@ -142,6 +142,7 @@ test("examples, unknown tools, and incomplete calls written as text are not run"
 		'<tool_call>{"name": "unknown", "arguments": {}}</tool_call>',
 		'<tool_call>{"name": "write_file", "arguments": {"path": "a"}}</tool_call>',
 		"<tool_call><function=read_file><parameter=path>a</parameter><parameter=limit>many</parameter></function></tool_call>",
+		"I'll read it.<tool_call><\n<\n<\nread_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>\n",
 	]) assert.deepEqual(findTextToolCalls(value, tools), { malformed: true }, value);
 });
 

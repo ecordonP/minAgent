@@ -98,9 +98,9 @@ export function findTextToolCalls(text, tools) {
 		};
 	}
 	const lastStart = starts.filter((index) => new RegExp(`^(?:<tool_call>\\s*(?:\\{|<function=|${NAME}\\s*<arg_key>)|<function=${NAME}>)`).test(text.slice(index))).at(-1);
-	if (lastStart === undefined) return null;
-	const unfinished = text.slice(lastStart);
-	return /<\/(?:tool_call|function)>\s*$/.test(unfinished) || !/<\/(?:tool_call|function)>/.test(unfinished) ? { malformed: true } : null;
+	// A closing tag at the end is enough, because the start of the call may be garbled: "<tool_call>< < read_file>".
+	if (starts.length > 0 && /<\/(?:tool_call|function)>\s*$/.test(text)) return { malformed: true };
+	return lastStart !== undefined && !/<\/(?:tool_call|function)>/.test(text.slice(lastStart)) ? { malformed: true } : null;
 }
 
 // Length of the shortest block whose repetition makes up the whole text (Knuth-Morris-Pratt failure function).

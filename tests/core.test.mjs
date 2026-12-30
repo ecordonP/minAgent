@@ -753,13 +753,13 @@ test("run_terminal lets a long command finish and keeps the start and end of its
 		runTerminalCommand({ command: 'node -p "1 + 1"' }, options),
 	]);
 	assert.equal(await readFile(join(root, "finished.txt"), "utf8"), "yes");
-	assert.match(text, /^Exit code: 3\nfirst line\nlínea ñ 0\n/);
+	assert.match(text, /^Exit status: 3\nfirst line\nlínea ñ 0\n/);
 	assert.match(text, /\nlínea ñ \d+\n\[\.\.\. \d+ bytes left out \.\.\.\]\nlínea ñ \d+\n/);
 	assert.match(text, /\nlínea ñ 19999\nthe error\nThe middle of the output was left out/);
 	assert.ok(Buffer.byteLength(text) < 17 * 1024);
 	assert.doesNotMatch(text, /\ufffd/);
 	assert.match(slow, /stopped after 1 seconds\. .*larger timeout_seconds \(at most 600\)/);
-	assert.equal(small, "Exit code: 0\n2");
+	assert.equal(small, "Exit status: 0\n2");
 	await assert.rejects(runTerminalCommand({ command: "x", timeout_seconds: "soon" }, options), /timeout_seconds must be/);
 	assert.equal(commandOutputText("\u001b[31mred\u001b[0m\r\n10%\r50%\r100%\ndone\r\r\n"), "red\n100%\ndone\n");
 });
@@ -773,7 +773,7 @@ test("run_terminal explains commands that cmd.exe or the workspace root would si
 	assert.equal(questions.length, 0, "refused before asking");
 	assert.match((await runShellCommand("echo one\r\necho two", { shell: "cmd.exe", cwd: root })).startError, /only the first line/);
 	const auto = { ...options, terminalMode: "auto" };
-	assert.equal(await runTerminalCommand({ command: "echo one\n" }, auto), "Exit code: 0\none");
+	assert.equal(await runTerminalCommand({ command: "echo one\n" }, auto), "Exit status: 0\none");
 	assert.match(await runTerminalCommand({ command: "cd project && echo x" }, auto), /already start in the workspace root, project; run it again without cd/);
 	assert.doesNotMatch(await runTerminalCommand({ command: "cd other && echo x" }, auto), /already start/);
 });

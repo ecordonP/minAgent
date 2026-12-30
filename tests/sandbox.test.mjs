@@ -36,7 +36,7 @@ const missing = (path) => assert.rejects(access(path), { code: "ENOENT" });
 test("sandboxed commands change the workspace and nothing else", { skip }, async (t) => {
 	const { base, root, sandbox, run } = await createProject(t);
 	const output = await run("printf '%s|' \"a b\" 'c\"d' \"$HOME\" 'ñ\\'; echo more >> a.txt; rm b.txt; rm -r sub/deep; mkdir -p sub/deep 'x/ñ y'; echo new > 'x/ñ y/n.txt'; exit 3");
-	assert.equal(output, 'Exit code: 3\na b|c"d|/tmp|ñ\\|');
+	assert.equal(output, 'Exit status: 3\na b|c"d|/tmp|ñ\\|');
 	assert.equal(await readFile(join(root, "a.txt"), "utf8"), "original\nmore\n");
 	assert.equal(await readFile(join(root, "x", "ñ y", "n.txt"), "utf8"), "new\n");
 	await missing(join(root, "b.txt"));
