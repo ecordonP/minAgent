@@ -15,7 +15,8 @@ import { goalClaim, runPersistentGoal } from "../src/persistent.mjs";
 const sourceDirectory = fileURLToPath(new URL("../src", import.meta.url));
 
 // Runs a copy of MinAgent, so the test never reads the real .env or writes to the real .minagent/.
-// replies: one { text } or { tool, args } per model request. typed: lines entered one by one in a pretend terminal.
+// replies: one { text } or { tool, args } per model request, with finish for another finish_reason; or a function that
+// gets the request body and returns one. typed: lines entered one by one in a pretend terminal.
 async function runMinAgent(t, args, { replies = [], input = "", typed = [], env = {}, files = {}, setup = () => {} } = {}) {
 	const root = await mkdtemp(join(tmpdir(), "minagent-headless-test-"));
 	const workspace = join(root, "workspace");
@@ -33,11 +34,11 @@ async function runMinAgent(t, args, { replies = [], input = "", typed = [], env 
 			return;
 		}
 		requests.push(JSON.parse(body));
-		const reply = replies[requests.length - 1] ?? { text: "unexpected request" };
+		const reply = (typeof replies === "function" ? replies(requests.at(-1)) : replies[requests.length - 1]) ?? { text: "unexpected request" };
 		const delta = reply.tool
 			? { tool_calls: [{ index: 0, id: `call-${requests.length}`, function: { name: reply.tool, arguments: JSON.stringify(reply.args) } }] }
 			: { content: reply.text };
-		const events = [{ choices: [{ delta, finish_reason: reply.tool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 100, completion_tokens: 10 } }];
+		const events = [{ choices: [{ delta, finish_reason: reply.finish ?? (reply.tool ? "tool_calls" : "stop") }], usage: { prompt_tokens: reply.promptTokens ?? 100, completion_tokens: 10 } }];
 		response.writeHead(200, { "Content-Type": "text/event-stream" });
 		response.end(`${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`);
 	});
@@ -196,6 +197,34 @@ test("--yolo covers only the working directory, and not TERMINAL_MODE=off", asyn
 	assert.equal(await readFile(join(yolo.workspace, "b.txt"), "utf8"), "b");
 	assert.ok(!off.requests[0].tools.some((tool) => tool.function.name === "run_terminal"));
 	await assert.rejects(readFile(join(off.workspace, "ran.txt")), { code: "ENOENT" });
+});
+
+test("automatic compaction keeps the request word for word and uses a summary cut at its limit", async (t) => {
+	const bigFile = (name) => Array.from({ length: 300 }, (_, index) => `${name} line ${index} ${"text ".repeat(16)}`).join("\n");
+	const request = "Read every file.\nThe answer must end with código-731.";
+	let reads = 0;
+	const { exitCode, stdout, stderr, requests } = await runMinAgent(t, ["-p", request], {
+		env: { OPENAI_CONTEXT_WINDOW: "24000", OPENAI_THINKING: "on" },
+		files: Object.fromEntries(["a", "b", "c", "d"].map((name) => [`${name}.txt`, bigFile(name)])),
+		replies(body) {
+			if (!body.tools) return { text: `## Goal\n${"The files a and b were read.\n".repeat(25)}This line is cu`, finish: "length" };
+			reads += 1;
+			const promptTokens = Math.ceil(JSON.stringify(body).length / 3);
+			return reads <= 4 ? { promptTokens, tool: "read_file", args: { path: `${"abcd"[reads - 1]}.txt` } } : { text: "Done." };
+		},
+	});
+	assert.equal(exitCode, 0, stderr);
+	assert.equal(stdout.trim(), "Done.");
+	const summaries = requests.filter((body) => !body.tools);
+	assert.ok(summaries.length >= 2, "the pinned request must survive more than one compaction");
+	assert.ok(summaries.every((body) => body.chat_template_kwargs.enable_thinking === false));
+	assert.ok(requests.at(-1).chat_template_kwargs.enable_thinking);
+	const system = requests.at(-1).messages[0].content;
+	assert.ok(system.includes(`<request order="first">\n${request}\n</request>`), system.slice(-3000));
+	assert.equal(system.split("<original-requests>").length, 2);
+	assert.match(system, /The summary was cut off here/);
+	assert.doesNotMatch(system, /This line is cu/);
+	assert.match(stderr, /its complete lines are kept/);
 });
 
 test("--persistent continues until the goal is confirmed", async (t) => {

@@ -27,6 +27,58 @@ export function estimateMessageTokens(message, imageTokenEstimate = 4800) {
 	return estimateTextTokens(text) + images * imageTokenEstimate;
 }
 
+const MAX_PINNED_REQUEST_CHARS = 4000;
+const PINNED_REQUESTS = /^<original-requests>\n[\s\S]*?\n<\/original-requests>\n*/;
+
+// The user's own words in a message, without the notes that MinAgent adds before and after them; "" when there are none.
+function userRequestText(message) {
+	if (message?.role !== "user") return "";
+	const { content } = message;
+	const text = (typeof content === "string" ? content : Array.isArray(content) ? content.filter((part) => part?.type === "text").map((part) => part.text).join("\n") : "")
+		.replace(/^(?:\[MinAgent note: [^\n]*\]\n+)+/, "")
+		.replace(/(?:\n\n\[MinAgent note: [^\n]*\])+$/, "")
+		.trim();
+	// A note with several lines, such as a verification report, that is the whole message.
+	return (text.startsWith("[MinAgent note: ") && text.endsWith("]")) || text.startsWith("Attached image(s) from tool result:") ? "" : text;
+}
+
+// Keeps the first request of the conversation and the latest summarized one word for word through every compaction, at
+// the start of the summary. previousSummary may already hold them. Returns { block, summary }, where summary is
+// previousSummary without its block.
+export function pinRequests(previousSummary, messages, contextWindow) {
+	const maxChars = Math.min(MAX_PINNED_REQUEST_CHARS, Math.floor(contextWindow / 4));
+	const previousBlock = previousSummary.match(PINNED_REQUESTS)?.[0] ?? "";
+	const pinned = [...previousBlock.matchAll(/<request[^>]*>\n([\s\S]*?)\n<\/request>/g)].map((match) => match[1]);
+	const requests = messages.map(userRequestText).filter(Boolean).map((text) => {
+		const safe = text.replace(/<\/(request|original-requests)>/g, "<\\/$1>");
+		if (safe.length <= maxChars) return safe;
+		const head = Math.floor(maxChars * 0.75);
+		return `${safe.slice(0, head).toWellFormed()}\n[...]\n${safe.slice(head - maxChars).toWellFormed()}`;
+	});
+	const first = pinned[0] ?? requests[0];
+	const latest = requests.at(-1) ?? pinned.at(-1);
+	const summary = previousSummary.slice(previousBlock.length);
+	if (!first) return { block: "", summary };
+	return {
+		block: [
+			"<original-requests>",
+			"The user's exact words. They may already be done, and later messages take precedence.",
+			`<request order="first">\n${first}\n</request>`,
+			...(latest !== first ? [`<request order="latest summarized">\n${latest}\n</request>`] : []),
+			"</original-requests>",
+		].join("\n"),
+		summary,
+	};
+}
+
+const MIN_CUT_SUMMARY_CHARS = 500;
+
+// The complete lines of a summary cut off at the output limit, or "" when too little is left to be useful.
+export function usableCutSummary(text) {
+	const kept = String(text ?? "").slice(0, Math.max(0, String(text ?? "").lastIndexOf("\n"))).trim();
+	return kept.length < MIN_CUT_SUMMARY_CHARS ? "" : `${kept}\n[The summary was cut off here at the output limit.]`;
+}
+
 export function serializeForSummary(conversationMessages) {
 	return conversationMessages.map((message) => {
 		let content = "";

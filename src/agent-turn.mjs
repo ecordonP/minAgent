@@ -1,5 +1,6 @@
 import { t } from "./i18n.mjs";
 import { imageContentPart } from "./image.mjs";
+import { createRepeatGuard } from "./repeat-guard.mjs";
 
 export const MAX_TOOL_ROUNDS = 50;
 export const MAX_TOOL_CALLS_PER_RESPONSE = 16;
@@ -12,6 +13,9 @@ export function outputLimitNote(error) {
 	const tools = error?.discardedToolNames?.length ? `, including its ${[...new Set(error.discardedToolNames)].join(", ")} call` : "";
 	return `[MinAgent note: Your previous response hit the endpoint's output token limit${size} and was discarded${tools}; nothing from it was run or kept. Keep each response shorter: write a large file in parts (write_file with the first part, then add the rest with edit_file), make one change per call, and keep reasoning brief.]`;
 }
+const REPEATED_OUTPUT_NOTE = "[MinAgent note: Your previous response repeated the same text without end, so it was stopped and discarded; nothing from it was run or kept. Continue the task with a short, different response.]";
+const MALFORMED_CALL_NOTE = "[MinAgent note: Your previous response ended with a tool call written as text, and it was incomplete or did not match an available tool, so nothing was run. If you meant to use a tool, call it again with every argument. If it was only an example for the user, put it in a code block.]";
+const REPEATED_CALLS_NOTE = "[MinAgent note: you kept repeating tool calls that give the same result, so tools are disabled for this reply. Without calling tools, briefly summarize what you changed, what is still unfinished, what blocks you, and what the user should ask to continue.]";
 const CANCELED_TOOL_TEXT = "Tool call canceled before execution because the response was stopped.";
 
 export function assistantText(content) {
@@ -83,6 +87,17 @@ export async function runAgentTurn({
 	let emptyResponseRetries = 0;
 	let outputLimitRetries = 0;
 	let verifyRetries = 0;
+	let repeatedOutputRetries = 0;
+	let malformedCallRetries = 0;
+	const repeatGuard = createRepeatGuard();
+	// The oldest tool result the guard knows; when compaction removes it, the model may need those results again.
+	let oldestResult = null;
+	// Some chat templates reject two user messages in a row, so a note right after the request joins it.
+	function addNote(note) {
+		const last = messages.at(-1);
+		if (last?.role === "user" && typeof last.content === "string") last.content = `${last.content}\n\n${note}`;
+		else messages.push({ role: "user", content: note });
+	}
 	// True when a failed verification was sent back to the model and the loop should continue.
 	async function verificationFailed() {
 		if (!verify || signal?.aborted) return false;
@@ -107,15 +122,18 @@ export async function runAgentTurn({
 		try {
 			completion = await requestCompletion(signal);
 		} catch (error) {
+			if (error?.repeatedOutput && !signal?.aborted && repeatedOutputRetries === 0) {
+				repeatedOutputRetries += 1;
+				warn(t("turn.repeatedOutput"));
+				addNote(REPEATED_OUTPUT_NOTE);
+				continue;
+			}
 			// A response cut off at the endpoint's output limit is discarded; the model is told why and asked for
 			// shorter output, at most MAX_OUTPUT_LIMIT_RETRIES times per turn.
 			if (!error?.outputLimitExceeded || signal?.aborted || outputLimitRetries >= MAX_OUTPUT_LIMIT_RETRIES) throw error;
 			outputLimitRetries += 1;
 			warn(t("turn.outputLimitRetry"));
-			// Some chat templates reject two user messages in a row, so a note right after the request joins it.
-			const last = messages.at(-1);
-			if (last?.role === "user" && typeof last.content === "string") last.content = `${last.content}\n\n${outputLimitNote(error)}`;
-			else messages.push({ role: "user", content: outputLimitNote(error) });
+			addNote(outputLimitNote(error));
 			continue;
 		}
 		const { message, streamed, payload } = completion;
@@ -124,6 +142,17 @@ export async function runAgentTurn({
 			if (partialText) messages.push({ role: "assistant", content: message.content });
 			warn(t("turn.stopped"));
 			return partialText;
+		}
+		if (payload?.malformedToolCall && malformedCallRetries === 0) {
+			malformedCallRetries += 1;
+			warn(t("turn.malformedCall"));
+			addNote(MALFORMED_CALL_NOTE);
+			continue;
+		}
+		if (payload?.recoveredToolCalls) warn(t("turn.recoveredCalls", { count: payload.recoveredToolCalls }));
+		if (oldestResult && !messages.includes(oldestResult)) {
+			repeatGuard.reset();
+			oldestResult = null;
 		}
 		const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
 		if (calls.length > maxToolCallsPerResponse) {
@@ -171,16 +200,22 @@ export async function runAgentTurn({
 			const callId = call?.id || `call-${round}-${messages.length}`;
 			let result;
 			let args = {};
+			let refused = false;
 			try {
 				args = parseCallArguments(call);
 				onToolStart(name, args);
-				result = await executeTool(name, args);
+				const repeated = repeatGuard.check(name, args, round);
+				if (repeated) {
+					result = `Error: ${repeated}`;
+					refused = true;
+				} else result = await executeTool(name, args);
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : String(error);
 				const uncertainChange = error?.mayHaveChanged ? " The file may have changed despite this error; inspect it before relying on its contents." : "";
 				result = `Error: ${detail}${uncertainChange}`;
 			}
-			onToolResult(name, args ?? {}, result);
+			if (!refused && !signal?.aborted) result = repeatGuard.record(name, args, result, round);
+			onToolResult(name, args, result);
 			if (isDenial(result)) deniedToolCalls += 1;
 			if (result && typeof result === "object" && "toolText" in result) {
 				messages.push({ role: "tool", tool_call_id: callId, content: result.toolText });
@@ -189,6 +224,7 @@ export async function runAgentTurn({
 			} else {
 				messages.push({ role: "tool", tool_call_id: callId, content: String(result) });
 			}
+			oldestResult ??= messages.at(-1);
 		}
 		if (signal?.aborted) {
 			warn(t("turn.stopped"));
@@ -207,20 +243,29 @@ export async function runAgentTurn({
 				],
 			});
 		}
+		if (repeatGuard.exhausted) {
+			return summarizeWithoutTools({
+				messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds, note: roundLimitNote ?? REPEATED_CALLS_NOTE,
+				warning: t("turn.repeatedCalls"), limitError: new Error("Stopped because the model kept repeating the same tool calls without any progress."),
+			});
+		}
 	}
-	return summarizeAfterRoundLimit({ messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds, roundLimitNote });
+	return summarizeWithoutTools({
+		messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds,
+		note: roundLimitNote ?? `[MinAgent note: the ${maxToolRounds}-round tool limit for this turn was reached and tools are disabled for this reply. Without calling tools, briefly summarize what you changed, what is still unfinished, and what the user should ask to continue.]`,
+		warning: t("turn.roundLimit", { count: maxToolRounds }), limitError: new Error(`Stopped after ${maxToolRounds} consecutive tool rounds.`),
+	});
 }
 
 // Instead of ending the turn with a bare error, ask once for a tool-free status summary.
-async function summarizeAfterRoundLimit({ messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds, roundLimitNote }) {
-	const limitError = new Error(`Stopped after ${maxToolRounds} consecutive tool rounds.`);
+async function summarizeWithoutTools({ messages, signal, requestCompletion, beforeRound, onFinalText, warn, maxToolRounds, note, warning, limitError }) {
 	if (signal?.aborted) return "";
-	warn(t("turn.roundLimit", { count: maxToolRounds }));
+	warn(warning);
 	await beforeRound(signal, { round: maxToolRounds });
 	if (signal?.aborted) return "";
 	messages.push({
 		role: "user",
-		content: roundLimitNote ?? `[MinAgent note: the ${maxToolRounds}-round tool limit for this turn was reached and tools are disabled for this reply. Without calling tools, briefly summarize what you changed, what is still unfinished, and what the user should ask to continue.]`,
+		content: note,
 	});
 	let completion;
 	try {

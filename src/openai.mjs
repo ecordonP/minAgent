@@ -1,6 +1,11 @@
+import { createRepetitionDetector, findTextToolCalls } from "./model-output.mjs";
+
 const DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_TOOL_ARGUMENT_CHARS = 1024 * 1024;
+// Characters of exact repetition that end a response. Tool arguments get more room: a file may hold repeated data.
+const REPEATED_TEXT_CHARS = 4000;
+const REPEATED_ARGUMENT_CHARS = 16_000;
 const RETRYABLE_NETWORK_ERRORS = new Set(["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"]);
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 const MAX_RETRY_DELAY_MS = 30_000;
@@ -192,6 +197,8 @@ export function createOpenAiClient({
 				requestBody.tool_choice = options.toolChoice ?? "auto";
 			}
 			if (options.maxTokens) requestBody.max_tokens = options.maxTokens;
+			// Fields for this request only; they win over the session's extra fields.
+			for (const [name, value] of Object.entries(options.requestFields ?? {})) requestBody[name] = value;
 			const signals = [];
 			if (options.signal) signals.push(options.signal);
 			if (timeoutMs > 0) signals.push(AbortSignal.timeout(timeoutMs));
@@ -233,7 +240,7 @@ export function createOpenAiClient({
 					requestStreamUsage = false;
 					continue;
 				}
-				const rejectedField = rejectedFieldName(response.status, bodyText, [...extraFields.keys()].filter((name) => !rejectedFields.has(name)));
+				const rejectedField = rejectedFieldName(response.status, bodyText, [...new Set([...extraFields.keys(), ...Object.keys(options.requestFields ?? {})])].filter((name) => !rejectedFields.has(name)));
 				if (rejectedField) {
 					rejectedFields.add(rejectedField);
 					options.onRejectedField?.(rejectedField);
@@ -254,11 +261,26 @@ export function createOpenAiClient({
 			}
 			const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
 			if (contentType.includes("text/event-stream")) {
-				return readStreamingResponse(response, options.onTextDelta, maxResponseBytes, options.onReasoningDelta, options.signal, options.onProgress);
+				const completion = await readStreamingResponse(response, options.onTextDelta, maxResponseBytes, options.onReasoningDelta, options.signal, options.onProgress);
+				return options.withTools && requestBody.tool_choice !== "none" ? withTextToolCalls(completion, requestBody.tools) : completion;
 			}
 			const bodyText = await readResponsePrefix(response, 2 * 1024, options.signal);
 			throw new Error(`The endpoint did not return a streaming response (Content-Type: ${contentType || "unknown"}). Response: ${bodyText}`);
 		},
+	};
+}
+
+// Turns tool calls that the model wrote as text into real ones, which then go through the same checks and approvals as
+// any other. payload.recoveredToolCalls says how many; payload.malformedToolCall that there was one that cannot be used.
+function withTextToolCalls(completion, tools) {
+	const { message, payload } = completion;
+	if (message.interrupted || message.tool_calls?.length) return completion;
+	const found = findTextToolCalls(message.content?.trim() ? message.content : payload.reasoning, tools);
+	if (!found) return completion;
+	if (found.malformed) return { message, payload: { ...payload, malformedToolCall: true } };
+	return {
+		message: { ...message, content: (message.content?.trim() && found.text) || null, tool_calls: found.calls },
+		payload: { ...payload, recoveredToolCalls: found.calls.length },
 	};
 }
 
@@ -322,6 +344,13 @@ export async function readStreamingResponse(response, onTextDelta, maxResponseBy
 	let bytesRead = 0;
 	let bodyDone = false;
 	let interrupted = false;
+	const textRepeats = createRepetitionDetector(REPEATED_TEXT_CHARS);
+	const reasoningRepeats = createRepetitionDetector(REPEATED_TEXT_CHARS);
+	const argumentRepeats = createRepetitionDetector(REPEATED_ARGUMENT_CHARS);
+	// Without this, a model caught in a loop goes on until the output limit, or for ever when there is none.
+	function stopIfRepeated(repeated) {
+		if (repeated) throw Object.assign(new Error("The model repeated the same text without end; the response was stopped and discarded."), { repeatedOutput: true });
+	}
 
 	function consumeFrame(frame) {
 		const data = frame.split(/\r?\n/)
@@ -360,15 +389,18 @@ export async function readStreamingResponse(response, onTextDelta, maxResponseBy
 			if (reasoning.length < maxResponseBytes) reasoning += reasoningDelta;
 			onReasoningDelta?.(reasoningDelta);
 			onProgress?.({ type: "reasoning", chars: reasoningDelta.length });
+			stopIfRepeated(reasoningRepeats(reasoningDelta));
 		}
 		if (typeof delta.content === "string" && delta.content) {
 			content += delta.content;
 			onTextDelta?.(delta.content);
+			stopIfRepeated(textRepeats(delta.content));
 		} else if (Array.isArray(delta.content)) {
 			for (const part of delta.content) {
 				if (typeof part?.text === "string" && part.text) {
 					content += part.text;
 					onTextDelta?.(part.text);
+					stopIfRepeated(textRepeats(part.text));
 				}
 			}
 		}
@@ -381,6 +413,7 @@ export async function readStreamingResponse(response, onTextDelta, maxResponseBy
 			if (deltaCall.function?.arguments) {
 				call.function.arguments += deltaCall.function.arguments;
 				if (call.function.arguments.length > MAX_TOOL_ARGUMENT_CHARS) throw new Error("Endpoint returned tool arguments larger than the 1 MiB limit.");
+				stopIfRepeated(argumentRepeats(deltaCall.function.arguments));
 			}
 			toolCalls.set(index, call);
 			onProgress?.({ type: "tool", name: call.function.name, argumentChars: call.function.arguments.length });
@@ -431,6 +464,7 @@ export async function readStreamingResponse(response, onTextDelta, maxResponseBy
 		// runAgentTurn() reads these fields to tell the model what was lost and ask for shorter output.
 		throw Object.assign(new Error("Endpoint stopped at its output token limit; the partial response was discarded."), {
 			outputLimitExceeded: true,
+			partialText: content,
 			promptTokens: Number.isFinite(usage?.prompt_tokens) ? usage.prompt_tokens : undefined,
 			completionTokens: Number.isFinite(usage?.completion_tokens) ? usage.completion_tokens : undefined,
 			discardedToolNames: (message.tool_calls ?? []).map((call) => call.function.name).filter(Boolean),

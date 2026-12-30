@@ -31,6 +31,8 @@ MinAgent/
 │   ├── system-prompt.mjs   # System prompt sections (base, AGENTS.md, summary, inventory, plan mode)
 │   ├── conversation.mjs    # Messages, compacted summary, context window, token estimates, pruning
 │   ├── agent-turn.mjs      # runAgentTurn(): model/tool loop for one turn, UI via callbacks
+│   ├── repeat-guard.mjs    # createRepeatGuard(): identical calls without progress are warned about, then refused
+│   ├── model-output.mjs    # findTextToolCalls() and createRepetitionDetector(): calls written as text, endless repetition
 │   ├── diff.mjs            # Line diffs shown after edit_file/write_file
 │   ├── activity.mjs        # Self-updating activity line while a request has no visible output
 │   ├── read-tracker.mjs    # Repeated read_file detection and read evidence before edits/writes
@@ -65,6 +67,7 @@ MinAgent/
 └── tests/
     ├── agent.test.mjs
     ├── core.test.mjs
+    ├── resilience.test.mjs # Repeated calls, calls written as text, endless output, pinned requests
     ├── worktree.test.mjs   # Real Git repositories in temporary folders
     ├── explore.test.mjs    # Subagents with scripted completions
     ├── background.test.mjs # Real background processes
@@ -90,6 +93,10 @@ MinAgent/
 - `executeTool()` returns `{ toolText, displayText, diffLines }` for successful `edit_file`/`write_file`: the model gets `toolText` only. `changeView.printToolResult()` (`createChangeView()` in `change-view.mjs`) remembers the diff (latest 50 changes, tagged by turn via `beginTurn()`) and prints it only while the change view is open: `Ctrl+O` calls `toggle()` (opening reprints the latest turn's changes); `keypressCapture` renames the key to `unbound` so readline ignores it. Output triggered while a request streams is queued until `changeView.flush()`, and at the prompt the input line is redrawn.
 - The system prompt is built from named sections in `system-prompt.mjs`: `buildBaseSystemPrompt()` once at startup, then `composeSystemPrompt()` from `refreshSystemPrompt()` whenever AGENTS.md, the summary, the inventory, or the mode changes; `/context` reports tokens per section.
 - Extra request fields: `createOpenAiClient({ requestFields })` and `setRequestField()` add sampling values, `chat_template_kwargs` (`/think`), and `cache_prompt` (set by `reconcileContextWindow()` when `/props` answers). A field the endpoint rejects by name with HTTP 400/422 is dropped for the process (`onRejectedField` warns). `beforeRound(signal, { round })` refreshes the inventory only on round 0 so the system prompt, and llama.cpp's prompt cache, stay stable within a turn.
+- Repeat guard (`repeat-guard.mjs`): one per `runAgentTurn()`. `check()` refuses a call after `REPEAT_LIMIT` identical results; `record()` counts results and resets on progress (a never-seen result from a tool that can change something). Read-only tools always run and are judged by their result, because a file may change outside; MCP tools are only warned about. Reset when compaction removes the oldest recorded result. A new built-in tool that changes something belongs in `REFUSED_TOOLS`, a read-only one in `READ_ONLY_TOOLS`.
+- Tool calls written as text: `complete()` turns them into `message.tool_calls` (`withTextToolCalls()`), so they pass through the same checks as any call; only complete calls to an offered tool, at the end of the text and outside a code block. `payload.malformedToolCall` makes `runAgentTurn()` ask once more.
+- Endless repetition: `readStreamingResponse()` throws with `repeatedOutput` when the tail is one repeated block; `runAgentTurn()` retries once.
+- Compaction summary: `pinRequests()` keeps the first and latest summarized requests in an `<original-requests>` block at the start of `compactedSummary` (so sessions need no new field) and takes it out before the next summary. `usableCutSummary()` keeps a summary cut at its output limit (`error.partialText`). `complete()` accepts `requestFields` for one request, used to turn thinking off.
 - Required arguments: `missingArgumentsError()` (`agent-turn.mjs`) checks each call against its schema before it runs; a failed `edit_file` calls `readTracker.forget(path)`.
 - Reasoning-only answers: `readStreamingResponse()` returns the reasoning text in `payload.reasoning` (never in the message); when a reply has no text and no tool calls, `runAgentTurn()` uses that reasoning as the answer.
 - Tool arguments: `readStreamingResponse()` repairs malformed JSON with `repairToolArguments()`, except an unclosed string (a cut-off call must not run with truncated text); arguments that still fail become a tool error for the model, and the recorded call is reset to `{}` so the history stays valid.
