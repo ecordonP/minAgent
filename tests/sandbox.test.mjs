@@ -121,6 +121,20 @@ print(list(c.ThreadPoolExecutor().map(lambda _: u.urlopen('http://127.0.0.1:${po
 	assert.deepEqual(sandbox.localPorts, []);
 });
 
+test("with port 3306 open, commands also find the MySQL socket that localhost means on Linux", { skip }, async (t) => {
+	const { sandbox, run } = await createProject(t);
+	t.after(() => sandbox.close());
+	const probe = `python3 -c "
+import socket
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect('/var/run/mysqld/mysqld.sock'); print('connected')" 2>&1 | tail -1; test -w /run/mysqld && echo writable`;
+	await sandbox.openLocalPorts([80]);
+	assert.match(await run(probe), /No such file/);
+	await sandbox.openLocalPorts([80, 3306]);
+	assert.match(await run(probe), /connected$/);
+	await sandbox.openLocalPorts([]);
+	assert.match(await run(probe), /No such file/);
+});
+
 test("/localhost accepts on, off, or up to ten ports", () => {
 	assert.deepEqual(["on", " OFF ", "80", "80, 3306 80"].map(parseLocalPorts), [[80, 443, 3306], [], [80], [80, 3306]]);
 	for (const text of ["", "0", "65536", "80 x", "-1", "1 2 3 4 5 6 7 8 9 10 11"]) assert.equal(parseLocalPorts(text), null, text);
@@ -141,7 +155,7 @@ test("a sandbox that does not work is an error, never a fallback", async () => {
 	assert.deepEqual(sandbox.programs, ["git"]);
 	const promptFor = (value) => buildBaseSystemPrompt({ workspaceName: "w", workspaceListLimit: 0, terminalMode: "auto", terminalCommandShell: "cmd.exe", skillPromptContext: "", mcpConnections: { toolDefinitions: [], serverGuidance: [] }, sandbox: value }).at(-1).content;
 	const prompt = promptFor(sandbox);
-	assert.match(prompt, /bash in a Linux sandbox.*it has git;.*no network/);
+	assert.match(prompt, /bash in a Linux sandbox.*it has git;.*no network.*ask the user to type \/localhost on/);
 	assert.doesNotMatch(prompt, /cmd\.exe/);
 	assert.match(promptFor({ mode: "on", programs: [], localPorts: [80, 3306] }), /no network, except the user's own servers on 127\.0\.0\.1, ports 80, 3306/);
 	assert.deepEqual([undefined, " on ", "network"].map(parseSandboxMode), ["off", "on", "network"]);

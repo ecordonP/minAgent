@@ -195,7 +195,7 @@ To test against a server on your computer, such as Apache and MySQL from XAMPP, 
 
 **This opens a way out of the sandbox.** Those servers run with your permissions: a command can change or delete your databases, and if your project is inside `htdocs`, PHP that the model writes and requests runs outside the sandbox. Use a test database and a MySQL account limited to it, keep `TERMINAL_MODE=ask`, and close the access when you finish.
 
-Apache sees a command's file changes when the command ends. With `--worktree` it serves your real folder, not the copy. `php` and `mysql` commands must be installed in WSL; `curl` usually is.
+Apache sees a command's file changes when the command ends. With `--worktree` it serves your real folder, not the copy. `php` and `mysql` commands must be installed in WSL, with the PHP extensions that the project uses (`sudo apt install php-cli php-mysql mariadb-client`); their version may differ from the one in XAMPP. A database host of `localhost` works too, although on Linux it means a socket: MinAgent provides it while port 3306 is open.
 
 ## Subagents
 

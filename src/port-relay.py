@@ -2,9 +2,13 @@
 # It prints "ready <pid>" and then exchanges frames with port-relay.mjs: type (1 byte), connection (4), length (4), data.
 # L sets the ports to listen on and R answers it; O opens a connection, D is data, E the end of one direction, C closes.
 # Nothing here decides what may be reached: port-relay.mjs connects only to the ports that the user opened.
-import asyncio, itertools, os, struct, subprocess, sys, threading
+import asyncio, itertools, os, shutil, struct, subprocess, sys, tempfile, threading
 
 MAX_BUFFERED = 64 * 1024 * 1024
+MYSQL_PORT = 3306
+# For PHP and the mysql client, localhost means this socket and not the port. sandbox-runner.py finds it through the
+# working directory of this process and shows it to the commands in /run/mysqld.
+MYSQL_SOCKET = "mysqld.sock"
 writers = {}
 servers = []
 numbers = itertools.count(1)
@@ -19,7 +23,8 @@ def send(kind, number, data=b""):
 async def accept(reader, writer):
 	number = next(numbers)
 	writers[number] = writer
-	send(b"O", number, struct.pack(">H", writer.get_extra_info("sockname")[1]))
+	address = writer.get_extra_info("sockname")
+	send(b"O", number, struct.pack(">H", address[1] if isinstance(address, tuple) else MYSQL_PORT))
 	try:
 		while data := await reader.read(65536):
 			send(b"D", number, data)
@@ -33,18 +38,25 @@ async def accept(reader, writer):
 		send(b"C", number)
 
 
-async def listen(ports):
+def stop_listening():
 	while servers:
 		servers.pop().close()
+	if os.path.exists(MYSQL_SOCKET):
+		os.unlink(MYSQL_SOCKET)
+
+
+async def listen(ports):
+	stop_listening()
 	for writer in list(writers.values()):
 		writer.transport.abort()
 	try:
 		for port in ports:
 			servers.append(await asyncio.start_server(accept, "127.0.0.1", port))
+		if MYSQL_PORT in ports:
+			servers.append(await asyncio.start_unix_server(accept, MYSQL_SOCKET))
 		send(b"R", 0)
 	except OSError as error:
-		while servers:
-			servers.pop().close()
+		stop_listening()
 		send(b"R", 0, str(error).encode())
 
 
@@ -70,11 +82,13 @@ def read_frames(loop):
 		number, length = struct.unpack(">II", header[1:])
 		loop.call_soon_threadsafe(handle, header[:1], number, sys.stdin.buffer.read(length))
 	# MinAgent ended.
+	shutil.rmtree(os.getcwd(), ignore_errors=True)
 	os._exit(0)
 
 
 async def main():
 	subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+	os.chdir(tempfile.mkdtemp(prefix="minagent-network-", dir="/var/tmp"))
 	os.write(1, f"ready {os.getpid()}\n".encode())
 	threading.Thread(target=read_frames, args=(asyncio.get_running_loop(),), daemon=True).start()
 	await asyncio.Event().wait()

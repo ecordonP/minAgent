@@ -50,9 +50,13 @@ def bwrap_arguments(upper, work, filter_fd):
 			arguments += ["--symlink", os.readlink("/" + name), "/" + name]
 		else:
 			arguments += ["--ro-bind-try", "/" + name, "/" + name]
-	for name in ("alternatives", "ssl", "passwd", "group", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "nsswitch.conf", "hosts", "resolv.conf", "localtime", "java", "python3", "nodejs", "npmrc"):
+	for name in ("alternatives", "ssl", "passwd", "group", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "nsswitch.conf", "hosts", "resolv.conf", "localtime", "java", "php", "python3", "nodejs", "npmrc"):
 		arguments += ["--ro-bind-try", "/etc/" + name, "/etc/" + name]
 	arguments += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+	if mode.isdigit():
+		network_directory = os.readlink(f"/proc/{mode}/cwd")
+		if os.path.exists(os.path.join(network_directory, "mysqld.sock")):
+			arguments += ["--ro-bind", network_directory, "/run/mysqld", "--symlink", "/run", "/var/run"]
 	arguments += ["--overlay-src", workspace, "--overlay", upper, work, workspace, "--chdir", workspace]
 	return arguments + ["/bin/bash", "-c", command]
 
