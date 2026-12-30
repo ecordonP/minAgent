@@ -4,6 +4,32 @@ MinAgent is a small terminal coding agent for the directory from which it is sta
 
 The project has no package manager or runtime dependencies. It runs directly with Node.js.
 
+## Origin
+
+This project is based on [MinAgent by Nichonauta](https://github.com/Nichonauta/MinAgent) and keeps its MIT License. The original provides the foundation: the terminal interface, streaming, the workspace file tools with their safety checks, build and plan modes, skills, MCP, attachments, automatic compaction, and `/init`.
+
+### Improvements over the original
+
+Compared with the original as of October 1, 2026 (commit [`17f0bfa`](https://github.com/Nichonauta/MinAgent/commit/17f0bfa)):
+
+| Area | Original | This version |
+| --- | --- | --- |
+| Modes | Build and Plan | Also [YOLO](#yolo-mode) (no questions inside the working directory) and [persistent goals](#persistent-goals); plan mode can save plans in `plans/` |
+| Isolation | Commands run with the user's permissions | Optional Linux sandbox for commands (bubblewrap, through WSL on Windows), with access to local servers only when you allow it; `--worktree` works on a separate Git copy |
+| Control over changes | None for file changes | `EDIT_MODE=ask` shows each diff before it is applied, `/undo` reverts the latest turn, `Ctrl+O` shows the changes |
+| File edits | One exact block per call | Up to 50 edits per call, all or nothing, tolerant of line endings and indentation |
+| Search | Literal text, in names and contents | Also regular expressions and glob filters, and a separate `find_files` tool |
+| Commands | Stopped after 120 seconds or 64 KiB of output | Up to 600 seconds, keeps the start and end of long output, background processes, and `!command` to run your own |
+| Local models | Asks again after invalid tool calls | Also repairs malformed arguments, runs tool calls written as text, stops endless output, and follows llama.cpp's real context size; thinking and sampling settings |
+| Endpoint errors | One retry when the connection fails | Also retries HTTP 429 and 5xx, answers cut at the output limit, and prompts that are too long |
+| Compaction | Summary of older messages | Also keeps your first and latest summarized requests word for word |
+| Checking the work | None | `VERIFY_COMMAND` runs your tests after changes and sends failures back to the model; visible task list |
+| Subagents | None | `/explore` investigates with parallel read-only subagents |
+| Sessions | Lost on exit | Saved per workspace and continued with `/resume`; prompt history between runs |
+| Automation | Interactive only | `-p` for scripts, with `--json` and `--stdin` |
+| Interface | English | English and Spanish, `/context` and `/metrics` |
+| Model evaluation | 5 tasks | More and harder tasks, some checked with code hidden from the model |
+
 ## Requirements
 
 - Node.js 22 or later.
