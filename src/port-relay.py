@@ -89,6 +89,9 @@ def read_frames(loop):
 async def main():
 	subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
 	os.chdir(tempfile.mkdtemp(prefix="minagent-network-", dir="/var/tmp"))
+	# Recent MySQL clients demand TLS, which local servers such as XAMPP's lack; these connections stay on this computer.
+	with open("my.cnf", "w") as file:
+		file.write("[client]\nskip-ssl\n")
 	os.write(1, f"ready {os.getpid()}\n".encode())
 	threading.Thread(target=read_frames, args=(asyncio.get_running_loop(),), daemon=True).start()
 	await asyncio.Event().wait()

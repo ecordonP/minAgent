@@ -131,11 +131,11 @@ test("with port 3306 open, commands also find the MySQL socket that localhost me
 	t.after(() => sandbox.close());
 	const probe = `python3 -c "
 import socket
-s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect('/var/run/mysqld/mysqld.sock'); print('connected')" 2>&1 | tail -1; test -w /run/mysqld && echo writable`;
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect('/var/run/mysqld/mysqld.sock'); print('connected')" 2>&1 | tail -1; test -w /run/mysqld && echo writable; grep -c skip-ssl /etc/mysql/my.cnf 2>/dev/null`;
 	await sandbox.openLocalPorts([80]);
 	assert.match(await run(probe), /No such file/);
 	await sandbox.openLocalPorts([80, 3306]);
-	assert.match(await run(probe), /connected$/);
+	assert.match(await run(probe), /connected\n1$/);
 	await sandbox.openLocalPorts([]);
 	assert.match(await run(probe), /No such file/);
 });
