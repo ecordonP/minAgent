@@ -97,7 +97,7 @@ export function findTextToolCalls(text, tools) {
 			calls: calls.map(({ name, args }) => ({ id: `call_text_${randomBytes(4).toString("hex")}`, type: "function", function: { name, arguments: JSON.stringify(args) } })),
 		};
 	}
-	const lastStart = starts.filter((index) => new RegExp(`^(?:<tool_call>\\s*(?:\\{|<function=|${NAME}\\s*<arg_key>)|<function=${NAME}>)`).test(text.slice(index))).at(-1);
+	const lastStart = starts.filter((index) => new RegExp(`^(?:<tool_call>\\s*(?:$|\\{|<function=|${NAME}\\s*<arg_key>)|<function=${NAME}>)`).test(text.slice(index))).at(-1);
 	// A closing tag at the end is enough, because the start of the call may be garbled: "<tool_call>< < read_file>".
 	if (starts.length > 0 && /<\/(?:tool_call|function)>\s*$/.test(text)) return { malformed: true };
 	return lastStart !== undefined && !/<\/(?:tool_call|function)>/.test(text.slice(lastStart)) ? { malformed: true } : null;

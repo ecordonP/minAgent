@@ -143,6 +143,7 @@ test("examples, unknown tools, and incomplete calls written as text are not run"
 		'<tool_call>{"name": "write_file", "arguments": {"path": "a"}}</tool_call>',
 		"<tool_call><function=read_file><parameter=path>a</parameter><parameter=limit>many</parameter></function></tool_call>",
 		"I'll read it.<tool_call><\n<\n<\nread_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>\n",
+		"The bug is in two places.<tool_call>\n",
 	]) assert.deepEqual(findTextToolCalls(value, tools), { malformed: true }, value);
 });
 
