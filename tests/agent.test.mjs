@@ -210,12 +210,18 @@ test("agent turn retries one empty response and enforces round and call limits",
 	assert.equal(noSummaryMessages.at(-1).role, "tool");
 
 	const manyCalls = Array.from({ length: 3 }, (_, index) => toolCall(`c${index}`, "read_file", { path: "x" }));
-	await assert.rejects(runAgentTurn({
-		messages: [{ role: "user", content: "go" }],
-		requestCompletion: scriptedCompletions([{ content: null, tool_calls: manyCalls }]),
-		executeTool: async () => "contents",
+	const manyMessages = [{ role: "user", content: "go" }];
+	let executed = 0;
+	assert.equal(await runAgentTurn({
+		messages: manyMessages,
+		requestCompletion: scriptedCompletions([{ content: null, tool_calls: manyCalls }, { content: "done" }]),
+		executeTool: async () => `contents ${executed += 1}`,
 		maxToolCallsPerResponse: 2,
-	}), /requested 3 tools in one response; the limit is 2/);
+	}), "done");
+	assert.equal(executed, 2);
+	assert.deepEqual(manyMessages[1].tool_calls.map((call) => call.id), ["c0", "c1"], "every recorded call has a result");
+	assert.equal(manyMessages[2].content, "contents 1");
+	assert.match(manyMessages[3].content, /^contents 2\n\n\[MinAgent note: you requested 3 tool calls, but at most 2 run per response\. The last 1 did not run/);
 });
 
 test("agent turn asks for a tool-free summary when the round limit is reached", async () => {

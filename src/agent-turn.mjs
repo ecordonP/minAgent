@@ -140,10 +140,11 @@ export async function runAgentTurn({
 			repeatGuard.reset();
 			oldestResult = null;
 		}
-		const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-		if (calls.length > maxToolCallsPerResponse) {
-			throw new Error(`Endpoint requested ${calls.length} tools in one response; the limit is ${maxToolCallsPerResponse}. No tools from this response were run.`);
-		}
+		const requestedCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+		// Calls past the limit are left out of the history too; a note after the last result asks for them again.
+		const calls = requestedCalls.slice(0, maxToolCallsPerResponse);
+		const droppedCalls = requestedCalls.length - calls.length;
+		if (droppedCalls > 0) warn(t("turn.tooManyCalls", { count: requestedCalls.length, max: maxToolCallsPerResponse }));
 		if (calls.length === 0) {
 			const finalText = assistantText(message.content ?? message.refusal ?? "");
 			// Some thinking models (Qwen3 on llama.cpp) never close their reasoning block, so the whole answer
@@ -211,6 +212,9 @@ export async function runAgentTurn({
 				messages.push({ role: "tool", tool_call_id: callId, content: String(result) });
 			}
 			oldestResult ??= messages.at(-1);
+		}
+		if (droppedCalls > 0) {
+			messages.at(-1).content += `\n\n[MinAgent note: you requested ${requestedCalls.length} tool calls, but at most ${maxToolCallsPerResponse} run per response. The last ${droppedCalls} did not run; request them again now if you still need them.]`;
 		}
 		if (signal?.aborted) {
 			warn(t("turn.stopped"));
