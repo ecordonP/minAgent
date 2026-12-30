@@ -79,9 +79,9 @@ export async function runTerminalCommand(args, {
 	if (result.outputLeftOpen) notes.push("A background process kept the output open and may still be running.");
 	if (result.truncated) notes.push("The middle of the output was left out. To see it, run a command that filters the output.");
 	return [
-		// Not "Exit code": models gave it as the answer when asked for the error code in the output.
-		`Exit status: ${result.exitCode ?? `terminated (${result.signal ?? "unknown signal"})`}`,
 		commandOutputText(result.output).trimEnd(),
+		// After the output and not called "exit code": as a first line, models gave it as the error code that the output reports.
+		`[Exit status: ${result.exitCode ?? `terminated (${result.signal ?? "unknown signal"})`}]`,
 		...notes,
 	].filter(Boolean).join("\n");
 }

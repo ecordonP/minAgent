@@ -888,9 +888,9 @@ test("oversized results of the current round are shortened, longest first", () =
 	assert.equal(messages[0].content.length, 5000);
 	assert.equal(messages[2].content.length, 3000);
 	assert.equal(shortenToolResults([{ role: "user", content: "q" }], 100), 0);
-	const command = [{ role: "tool", content: `Exit status: 1\nfirst\n${"b".repeat(40_000)}\nthe error` }];
+	const command = [{ role: "tool", content: `first\n${"b".repeat(40_000)}\nthe error\n[Exit status: 1]` }];
 	assert.equal(shortenToolResults(command, 5000), 1);
-	assert.match(command[0].content, /^Exit status: 1\nfirst\nb+\n\[\.\.\.\]\nb+\nthe error\n\[Shortened to fit/);
+	assert.match(command[0].content, /^first\nb+\n\[\.\.\.\]\nb+\nthe error\n\[Exit status: 1\]\n\[Shortened to fit/);
 });
 
 test("consecutive user messages are joined in the request only", () => {
@@ -1426,7 +1426,7 @@ test("model evaluation runs tasks in temporary workspaces with the agent's tools
 			if (last.role !== "tool") return call("b1", "run_terminal", { command: "node server.mjs", background: true });
 			if (last.tool_call_id === "b1") return call("b2", "run_terminal", { command: `node -e "fetch('http://127.0.0.1:${port}/code').then((r) => r.text()).then(console.log)"` });
 			if (last.tool_call_id === "b2") return call("b3", "check_process", { id: "p1", stop: true });
-			return { message: { content: `The code is ${messages.find((message) => message.tool_call_id === "b2").content.split("\n")[1]}.` } };
+			return { message: { content: `The code is ${messages.find((message) => message.tool_call_id === "b2").content.split("\n")[0]}.` } };
 		},
 	});
 	assert.equal(server.passed, 1, JSON.stringify(server.results));

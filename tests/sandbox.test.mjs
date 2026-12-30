@@ -36,7 +36,7 @@ const missing = (path) => assert.rejects(access(path), { code: "ENOENT" });
 test("sandboxed commands change the workspace and nothing else", { skip }, async (t) => {
 	const { base, root, sandbox, run } = await createProject(t);
 	const output = await run("printf '%s|' \"a b\" 'c\"d' \"$HOME\" 'ñ\\'; echo more >> a.txt; rm b.txt; rm -r sub/deep; mkdir -p sub/deep 'x/ñ y'; echo new > 'x/ñ y/n.txt'; exit 3");
-	assert.equal(output, 'Exit status: 3\na b|c"d|/tmp|ñ\\|');
+	assert.equal(output, 'a b|c"d|/tmp|ñ\\|\n[Exit status: 3]');
 	assert.equal(await readFile(join(root, "a.txt"), "utf8"), "original\nmore\n");
 	assert.equal(await readFile(join(root, "x", "ñ y", "n.txt"), "utf8"), "new\n");
 	await missing(join(root, "b.txt"));
@@ -44,7 +44,7 @@ test("sandboxed commands change the workspace and nothing else", { skip }, async
 
 	const outside = await run(`cat ../outside/secret.txt; echo x > ../evil.txt; ls /home /mnt/c/Windows; timeout 2 bash -c 'echo > /dev/tcp/1.1.1.1/443'; echo end`);
 	assert.doesNotMatch(outside, /SECRET|System32/);
-	assert.match(outside, /Network is unreachable[\s\S]*end$/);
+	assert.match(outside, /Network is unreachable[\s\S]*end\n\[Exit status: 0\]$/);
 	await missing(join(base, "evil.txt"));
 	assert.equal((await runVerification("test -f a.txt && ! test -e /home", { cwd: root, sandbox })).ok, true);
 });
@@ -120,7 +120,7 @@ test("sandboxed commands reach only the local ports that the user opened, until 
 import urllib.request as u, concurrent.futures as c
 data = b'0123456789' * 500000
 print(list(c.ThreadPoolExecutor().map(lambda _: u.urlopen('http://127.0.0.1:${port}/', data).read() == data, range(12))).count(True))"`);
-	assert.match(echoed, /\n12$/, "5 MB both ways, 12 at once");
+	assert.match(echoed, /^12\n/, "5 MB both ways, 12 at once");
 	await sandbox.openLocalPorts([]);
 	assert.match(await run(get(port)), /refused/);
 	assert.deepEqual(sandbox.localPorts, []);
@@ -135,7 +135,7 @@ s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect('/var/run/mysqld/m
 	await sandbox.openLocalPorts([80]);
 	assert.match(await run(probe), /No such file/);
 	await sandbox.openLocalPorts([80, 3306]);
-	assert.match(await run(probe), /connected\n1$/);
+	assert.match(await run(probe), /connected\n1\n\[Exit status: 0\]$/);
 	await sandbox.openLocalPorts([]);
 	assert.match(await run(probe), /No such file/);
 });
