@@ -53,11 +53,11 @@ export function composeSystemPrompt(baseSections, { agentsContext, compactedSumm
 	return { sections, content: sections.map(({ content }) => content).join("\n\n") };
 }
 
-function describeSandbox({ mode, programs }) {
+function describeSandbox({ mode, programs, localPorts }) {
 	return [
 		"Commands run with bash in a Linux sandbox that contains only the workspace and the system programs. Use Linux syntax and relative paths; Windows programs do not work.",
 		`Of the usual developer programs, it has ${programs.join(", ") || "none"}; if another one is needed, tell the user, because nothing can be installed in the system.`,
-		mode === "network" ? "" : "There is no network.",
+		mode === "network" ? "" : localPorts.length === 0 ? "There is no network." : `There is no network, except the user's own servers on 127.0.0.1, ports ${localPorts.join(", ")}. They run outside the sandbox with the user's real data: do not change or delete data that the user did not mention. They see the files in the workspace folder, so a command's file changes reach them only after it ends.`,
 		"File changes are kept when the command ends, except links and anything inside .git, so do not commit. Only commands with background: true keep running; the others reach their servers on 127.0.0.1.",
 	].filter(Boolean).join(" ");
 }

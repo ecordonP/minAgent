@@ -22,6 +22,7 @@ MinAgent/
 │   ├── background.mjs      # createBackgroundProcesses(): background: true, check_process, /processes
 │   ├── sandbox.mjs         # createSandbox(): run commands with bubblewrap, on Windows through WSL (TERMINAL_SANDBOX)
 │   ├── sandbox-runner.py   # Runs inside Linux: overlay, seccomp filter, copy of the changes back to the workspace
+│   ├── port-relay.mjs / .py # createPortRelay(): /localhost, carries sandbox connections to servers on this computer
 │   ├── persistent.mjs      # runPersistentGoal(): continue a goal until completed, blocked, or stopped
 │   ├── ui.mjs              # Terminal presentation: colors, bubbles, panels, tool headers, diffs, autocomplete panel
 │   ├── change-view.mjs     # Ctrl+O change view and tool-result display
@@ -110,7 +111,8 @@ MinAgent/
 - Sandbox: `runShellCommand({ sandbox })` spawns `sandbox.spawnArguments(command)` instead of the shell; `run_terminal` and the verification pass it, `!command` does not. `sandbox-runner.py` never mounts the workspace writable: Windows drives reach `.git` as `.GIT` or `GIT~1`, so changes go to an overlay and `copy_changes()` copies them back without `.git` or links. Any new path from sandbox to host must keep that rule.
 - Subagents: `explore` runs one `runAgentTurn()` per question with its own messages, read tracker, and `EXPLORER_TOOLS` (a fixed allowlist, no tool runner), so its reads are not read evidence for the main conversation. `explorerConcurrency(serverSlots)` leaves one llama.cpp slot free, and the different tool order keeps the main conversation's slot from being reused.
 - `/explore`: `exploreInstructions()` is added to the user message and `activeTools()` offers the tool, during one request (`exploreThisRequest`) or all (`exploreAlways`); off at startup. `sendMessage()` picks a turn or `pursueGoal()` by mode; commands get the selected `fileReferences` as the third argument.
-- Background processes: `run_terminal` with `background: true` calls `startBackground` after the approval; `stopAll()` runs on `/new`, `/resume`, and exit, before the worktree is removed. The first one in the sandbox calls `shareNetwork()`: a holder process owns an empty network that later commands join, so they reach each other's servers.
+- Background processes: `run_terminal` with `background: true` calls `startBackground` after the approval; `stopAll()` runs on `/new`, `/resume`, and exit, before the worktree is removed. The first one in the sandbox calls `shareNetwork()`: a holder process (`port-relay.py`) owns an empty network that later commands join, so they reach each other's servers.
+- `/localhost`: `sandbox.openLocalPorts()` makes the holder listen on those ports; connections travel as frames over its stdin/stdout to `port-relay.mjs`, which connects on this computer, so WSL's network mode and the firewall do not matter. The allowlist is checked there, not in Linux. Opening ports must stay a user action, never a tool.
 - Persistent mode: build tools and approvals, but `main()` sends each message to `pursueGoal()`; after a `blocked` result (`goalBlocked`) the next message is a reply added to `unfinishedGoal`.
 - Persistent goals: `runUserTurn(goal, { persistent: true })` loops `requestAssistantTurn()` through `runPersistentGoal()`, one `conversation.startTurn()` per answer (so earlier results can be pruned) inside one checkpoint group. The goal is repeated in every note because compaction may drop the first message.
 - Slash commands live in one registry, `slashCommands`: `{ name, aliases?, description, run(argument, input) }`. `run` may return `{ exit: true }` or `{ newConversation: true }`. Autocomplete, the `/` menu, and dispatch in `main()` all read it; add a command only there. `/name` with an unknown name prints a warning; `/path/like/this` is sent to the model.
@@ -158,6 +160,7 @@ MinAgent/
 | `/model [id\|number]`, `/models` | Show the current model and the endpoint's `/models` list, or switch model for this process |
 | `/skills` | Loaded skills, searched directories, and skill warnings (or how to enable skills) |
 | `/mcp` | MCP servers with transport, status and error, their tools, "always" approvals, and warnings |
+| `/localhost [on\|off\|ports]` | Let sandboxed commands reach servers on this computer (off at startup) |
 | `/processes [stop [id]]` | List or stop the background processes |
 | `/worktree [apply\|discard]` | With `--worktree`: show, apply, or discard the changes |
 | `/explore [request\|on\|off]` | Investigate with subagents for one request, or turn them on or off (off at startup) |

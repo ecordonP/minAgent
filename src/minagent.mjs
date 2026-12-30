@@ -38,6 +38,7 @@ import { runVerification } from "./verification.mjs";
 import { createWorktree } from "./worktree.mjs";
 import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs";
 import { EXPLORE_TOOL, EXPLORER_TOOLS, exploreInstructions, explorerConcurrency, exploreWorkspace } from "./explore.mjs";
+import { localPortAnswers, parseLocalPorts } from "./port-relay.mjs";
 import { createSandbox } from "./sandbox.mjs";
 import { setLanguage, t } from "./i18n.mjs";
 import { homedir } from "node:os";
@@ -301,11 +302,15 @@ async function initializeOptionalFeatures() {
 		tools.push(...mcpConnections.toolDefinitions);
 		warnings.push(...mcpConnections.warnings);
 	}
+	rebuildSystemPrompt();
+	return warnings;
+}
+
+function rebuildSystemPrompt() {
 	baseSystemPromptSections = buildBaseSystemPrompt({
 		workspaceName, workspaceListLimit, terminalMode, terminalCommandShell, skillPromptContext, mcpConnections, sandbox,
 	});
 	refreshSystemPrompt();
-	return warnings;
 }
 
 function refreshSystemPrompt() {
@@ -409,7 +414,9 @@ function executeTrackedTool(name, args) {
 
 function terminalModeLabel() {
 	const label = terminalApprovalLabel();
-	return sandbox && terminalMode !== "off" ? `${label} · ${t(`sandbox.${sandbox.mode}`)}` : label;
+	if (!sandbox || terminalMode === "off") return label;
+	const ports = sandbox.localPorts.length > 0 ? ` + localhost ${sandbox.localPorts.join(", ")}` : "";
+	return `${label} · ${t(`sandbox.${sandbox.mode}`)}${ports}`;
 }
 
 function terminalApprovalLabel() {
@@ -599,6 +606,11 @@ const slashCommands = [
 		name: "processes",
 		descriptionKey: "command.processes",
 		run: (argument) => manageProcesses(argument),
+	},
+	{
+		name: "localhost",
+		descriptionKey: "command.localhost",
+		run: (argument) => manageLocalPorts(argument),
 	},
 	{
 		name: "metrics",
@@ -822,6 +834,36 @@ function setVerifyCommand(argument) {
 	}
 	uiPrint(`${uiText(t("verify.title"), "magenta", true)} ${uiText(verifyCommand, "pale")}`);
 	uiPrint(uiText(t("verify.help", { retries: verifyRetries, session: argument ? t("verify.forSession") : "" }), "muted"));
+}
+
+// /localhost: which servers of this computer the sandboxed commands reach. Only the user can open them.
+async function manageLocalPorts(argument) {
+	print("");
+	if (!sandbox || sandbox.mode === "network") {
+		uiPrint(uiText(t(sandbox ? "localhost.network" : "localhost.noSandbox"), "warning"));
+		return;
+	}
+	const ports = argument ? parseLocalPorts(argument) : null;
+	if (argument && !ports) {
+		uiPrint(uiText(t("localhost.usage"), "warning"));
+		return;
+	}
+	if (ports) {
+		try {
+			await sandbox.openLocalPorts(ports);
+		} finally {
+			rebuildSystemPrompt();
+		}
+		pendingModelNotes.push(ports.length > 0
+			? `The user opened their local servers to your commands: 127.0.0.1, ports ${ports.join(", ")}.`
+			: "The user closed the access of your commands to their local servers.");
+	}
+	const open = sandbox.localPorts;
+	uiPrint(`${uiText("localhost", "magenta", true)} ${uiText(open.length > 0 ? t("localhost.open", { ports: open.join(", ") }) : t("localhost.closed"), "pale")}`);
+	const answers = await Promise.all(open.map(localPortAnswers));
+	const silent = open.filter((_, index) => !answers[index]);
+	if (silent.length > 0) uiPrint(uiText(t("localhost.silent", { ports: silent.join(", ") }), "warning"));
+	uiPrint(uiText(t(open.length > 0 ? "localhost.risk" : "localhost.usage"), open.length > 0 ? "warning" : "muted"));
 }
 
 function printTodoList() {

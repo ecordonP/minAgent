@@ -1,11 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { access, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSandboxMode } from "../src/config.mjs";
 import { createBackgroundProcesses } from "../src/background.mjs";
+import { parseLocalPorts } from "../src/port-relay.mjs";
 import { createSandbox } from "../src/sandbox.mjs";
 import { buildBaseSystemPrompt } from "../src/system-prompt.mjs";
 import { runTerminalCommand } from "../src/terminal-command.mjs";
@@ -88,6 +91,41 @@ test("sandboxed commands reach a background server, which still has no other acc
 	await missing(join(root, "partial.txt"));
 });
 
+test("sandboxed commands reach only the local ports that the user opened, until they are closed", { skip }, async (t) => {
+	const { sandbox, run } = await createProject(t);
+	t.after(() => sandbox.close());
+	const listen = async () => {
+		const server = createServer(async (request, response) => {
+			const body = [];
+			for await (const chunk of request) body.push(chunk);
+			response.end(request.method === "POST" ? Buffer.concat(body) : `hello ${request.headers.host.split(":")[0]}`);
+		}).listen(0, "127.0.0.1");
+		await once(server, "listening");
+		t.after(() => server.close());
+		return server.address().port;
+	};
+	const [port, other] = [await listen(), await listen()];
+	const get = (target) => `python3 -c "import urllib.request as u; print(u.urlopen('http://localhost:${target}/', timeout=5).read().decode())" 2>&1 | tail -1`;
+	assert.match(await run(get(port)), /unreachable|refused/, "closed at first");
+	await sandbox.openLocalPorts([port]);
+	assert.deepEqual(sandbox.localPorts, [port]);
+	const output = await run(`${get(port)}; ${get(other)}; timeout 2 bash -c 'echo > /dev/tcp/1.1.1.1/443'`);
+	assert.match(output, /hello localhost\n.*refused.*\n[\s\S]*Network is unreachable/);
+	const echoed = await run(`python3 -c "
+import urllib.request as u, concurrent.futures as c
+data = b'0123456789' * 500000
+print(list(c.ThreadPoolExecutor().map(lambda _: u.urlopen('http://127.0.0.1:${port}/', data).read() == data, range(12))).count(True))"`);
+	assert.match(echoed, /\n12$/, "5 MB both ways, 12 at once");
+	await sandbox.openLocalPorts([]);
+	assert.match(await run(get(port)), /refused/);
+	assert.deepEqual(sandbox.localPorts, []);
+});
+
+test("/localhost accepts on, off, or up to ten ports", () => {
+	assert.deepEqual(["on", " OFF ", "80", "80, 3306 80"].map(parseLocalPorts), [[80, 443, 3306], [], [80], [80, 3306]]);
+	for (const text of ["", "0", "65536", "80 x", "-1", "1 2 3 4 5 6 7 8 9 10 11"]) assert.equal(parseLocalPorts(text), null, text);
+});
+
 test("a sandboxed command that is stopped leaves no changes", { skip }, async (t) => {
 	const { root, run } = await createProject(t);
 	const output = await run("echo partial > partial.txt; sleep 30", { timeout_seconds: 2 });
@@ -101,9 +139,11 @@ test("a sandbox that does not work is an error, never a fallback", async () => {
 	await assert.rejects(createSandbox({ mode: "on", rootDirectory: tmpdir(), platform: "darwin" }), /only on Windows \(with WSL\) and Linux/);
 	const sandbox = await createSandbox({ mode: "on", rootDirectory: tmpdir(), platform: "win32", run: async () => ({ exitCode: 0, output: "wsl: notice\n/usr/bin/git\nsandbox-ready\n" }) });
 	assert.deepEqual(sandbox.programs, ["git"]);
-	const prompt = buildBaseSystemPrompt({ workspaceName: "w", workspaceListLimit: 0, terminalMode: "auto", terminalCommandShell: "cmd.exe", skillPromptContext: "", mcpConnections: { toolDefinitions: [], serverGuidance: [] }, sandbox }).at(-1).content;
+	const promptFor = (value) => buildBaseSystemPrompt({ workspaceName: "w", workspaceListLimit: 0, terminalMode: "auto", terminalCommandShell: "cmd.exe", skillPromptContext: "", mcpConnections: { toolDefinitions: [], serverGuidance: [] }, sandbox: value }).at(-1).content;
+	const prompt = promptFor(sandbox);
 	assert.match(prompt, /bash in a Linux sandbox.*it has git;.*no network/);
 	assert.doesNotMatch(prompt, /cmd\.exe/);
+	assert.match(promptFor({ mode: "on", programs: [], localPorts: [80, 3306] }), /no network, except the user's own servers on 127\.0\.0\.1, ports 80, 3306/);
 	assert.deepEqual([undefined, " on ", "network"].map(parseSandboxMode), ["off", "on", "network"]);
 	assert.throws(() => parseSandboxMode("yes"), /TERMINAL_SANDBOX must be/);
 });

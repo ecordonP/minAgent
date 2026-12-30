@@ -152,6 +152,7 @@ Type `/` to open command autocomplete. Use ↑/↓ to choose a command and Enter
 - `/model [id|number]` (or `/models`): without an argument, show the current model and the endpoint's model list (`/models`). With an id or list number, use that model for the rest of the MinAgent session; it is not written to `.env`.
 - `/skills`: show whether skills are enabled, the loaded skills with their directories, the searched directories, and skill loading warnings.
 - `/mcp`: show whether MCP is enabled, each configured server with its transport and status (connected, failed with the error, or skipped at the tool limit), its tools, which tools were allowed with "always", and remaining warnings.
+- `/localhost [on|off|ports]`: let sandboxed commands reach [servers on your computer](#local-servers-from-the-sandbox). Off at startup.
 - `/processes [stop [id]]`: show or stop the [background processes](#background-processes).
 - `/worktree [apply|discard]`: review or decide on the changes made with [`--worktree`](#isolated-copy-worktree).
 - `/explore [request|on|off]`: investigate with [subagents](#subagents) for one request, or turn them on or off for the session. Off at startup.
@@ -187,6 +188,14 @@ It needs bubblewrap 0.11 or later and python3 (`sudo apt install bubblewrap pyth
 - Changes inside `.git` are never copied, because Git would later run its hooks and configuration outside the sandbox: the model can run `git status` and `git diff`, but not commit. Links are not copied either. Folders with a Git repository inside are not deleted.
 - In YOLO mode, commands do not ask, whatever paths they name.
 - Not in the sandbox: the file tools (confined to the workspace on their own), MCP servers, and your own `!command`. Files that the model writes are still ordinary files: a script or `package.json` that you run yourself later runs without the sandbox.
+
+### Local servers from the sandbox
+
+To test against a server on your computer, such as Apache and MySQL from XAMPP, use `/localhost on` (ports 80, 443, and 3306) or name up to ten ports: `/localhost 80 8080`. Commands then reach them on `127.0.0.1` with the rest of the network still closed. Only you can open them, not the model; `/localhost off` or closing MinAgent ends the access. No WSL or firewall setting changes. It needs `TERMINAL_SANDBOX=on`.
+
+**This opens a way out of the sandbox.** Those servers run with your permissions: a command can change or delete your databases, and if your project is inside `htdocs`, PHP that the model writes and requests runs outside the sandbox. Use a test database and a MySQL account limited to it, keep `TERMINAL_MODE=ask`, and close the access when you finish.
+
+Apache sees a command's file changes when the command ends. With `--worktree` it serves your real folder, not the copy. `php` and `mysql` commands must be installed in WSL; `curl` usually is.
 
 ## Subagents
 
@@ -346,6 +355,7 @@ MinAgent connects to all servers at the same time at startup, discovers their to
 - `src/worktree.mjs`: the Git copy behind `--worktree`.
 - `src/command-scope.mjs`: finds references outside the working directory in a command, for YOLO mode.
 - `src/explore.mjs`: the subagents behind `explore`.
+- `src/port-relay.mjs` and `src/port-relay.py`: the local servers behind `/localhost`.
 - `src/background.mjs`: the processes behind `background: true` and `check_process`.
 - `src/sandbox.mjs` and `src/sandbox-runner.py`: the command sandbox; the second one runs inside Linux.
 - `src/persistent.mjs`: the loop behind `/persistent`.
