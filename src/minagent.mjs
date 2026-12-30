@@ -14,7 +14,9 @@ import { createOpenAiClient } from "./openai.mjs";
 import { buildAutocompleteState, handleAutocompleteKeypress, handleControlJInput, handlePastedInput } from "./editor.mjs";
 import { SUMMARY_INSTRUCTIONS, chunkSummaryTranscript, estimateMessageTokens, estimateTextTokens, findCompactionCutPoint, joinUserMessages, pinRequests, shortenToolResults, usableCutSummary, withoutImageParts } from "./context.mjs";
 import { safeTerminalText, terminalTextWidth } from "./terminal-text.mjs";
-import { MAX_TOOL_CALLS_PER_RESPONSE, assistantText, missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
+import { MAX_TOOL_CALLS_PER_RESPONSE, assistantText, runAgentTurn } from "./agent-turn.mjs";
+import { invalidArgumentsError } from "./tool-arguments.mjs";
+import { createReadlineOutput, createTypeAhead } from "./type-ahead.mjs";
 import { measureSubmittedInputRows } from "./readline-adapter.mjs";
 import { createTerminalRendering } from "./markdown-terminal.mjs";
 import { collectProjectEssentials } from "./init-project.mjs";
@@ -152,12 +154,16 @@ let skillPromptContext = "";
 let skillWarnings = [];
 let mcpConnections = { servers: [], toolDefinitions: [], toolLookup: new Map(), serverGuidance: [], warnings: [], close: async () => {} };
 let interactiveTerminal;
+// Messages written while the model works, sent in order when it finishes.
+let typeAhead;
+const queuedMessages = [];
 // Aborted when the terminal closes (Ctrl+C): readline leaves a pending question() unsettled then, which would skip
 // the cleanup in main().
 const terminalClosed = new AbortController();
 // The terminal as approvals see it: asking marks the question as pending.
 const approvalTerminal = {
 	async question(text) {
+		await typeAhead?.settled(t("queue.questionWaits"));
 		approvalPending = true;
 		try {
 			return await interactiveTerminal.question(text, { signal: terminalClosed.signal });
@@ -946,7 +952,7 @@ async function runInterruptibleModelOperation(operation, onAbort) {
 // Key hints shown on the activity line.
 function activityHints() {
 	const changeHint = changeView.activityHint();
-	return changeHint ? [t("activity.escStops"), changeHint] : [t("activity.escStops")];
+	return [t("activity.escStops"), ...(queuedMessages.length > 0 ? [t("queue.count", { count: queuedMessages.length })] : []), ...(changeHint ? [changeHint] : [])];
 }
 
 // options.activityLabel shows a self-updating status line until the response produces visible output;
@@ -1497,8 +1503,8 @@ async function requestAssistantTurn(signal) {
 		},
 		requestCompletion: requestStreamedCompletion,
 		async executeTool(name, args) {
-			const missing = missingArgumentsError(activeTools(), name, args);
-			if (missing) throw new Error(missing);
+			const invalid = invalidArgumentsError(activeTools(), name, args);
+			if (invalid) throw new Error(invalid);
 			const result = await executeTrackedTool(name, args);
 			if (result?.repeatedRead) return result;
 			turnToolCalls += 1;
@@ -1634,7 +1640,7 @@ async function confirmWorktreeExit(terminal) {
 	print("");
 	if (changes.files.length > 0) printWorktreeChanges(changes);
 	else printIgnoredFiles(changes);
-	const answer = (await terminal.question(t("worktree.exitQuestion"), { signal: terminalClosed.signal })).trim().toLowerCase();
+	const answer = (await terminal.question(t("worktree.exitQuestion"))).trim().toLowerCase();
 	if (["d", "discard", "descartar"].includes(answer)) return true;
 	if (!["a", "apply", "aplicar"].includes(answer)) return false;
 	if (changes.files.length > 0) await worktree.apply();
@@ -1777,7 +1783,7 @@ async function main() {
 		const inputHistory = createInputHistory(join(applicationRoot, ".minagent", "history", `${workspaceKey(projectDirectory)}.json`));
 		const terminal = createInterface({
 			input: stdin,
-			output: stdout,
+			output: createReadlineOutput(stdout),
 			terminal: true,
 			history: await inputHistory.load(),
 			historySize: MAX_HISTORY_ENTRIES,
@@ -1785,11 +1791,13 @@ async function main() {
 		});
 		terminal.on("history", (entries) => {
 			// Answers to approval questions are not prompts; readline adds them first, to this same array.
-			if (!promptActive) entries.shift();
+			if (!promptActive && !typeAhead.active) entries.shift();
 			inputHistory.save(entries);
 		});
 		interactiveTerminal = terminal;
+		typeAhead = createTypeAhead({ stdout, terminal, onSubmit: (input) => queuedMessages.push(input) });
 		terminal.once("close", () => {
+			typeAhead.discard();
 			terminalClosed.abort();
 			activeModelOperationController?.abort();
 		});
@@ -1857,6 +1865,23 @@ async function main() {
 				changeView.toggle();
 				return;
 			}
+			// Without an open question, typing starts a message for the queue. Esc discards it; keys that would only disturb the
+			// output are dropped.
+			if (!promptActive && !approvalPending) {
+				const drop = () => Object.assign(key ?? {}, { name: "unbound", ctrl: true, meta: false, shift: false });
+				if (typeAhead.active) {
+					if (key?.name === "escape") {
+						drop();
+						typeAhead.discard();
+						return;
+					}
+				} else if (key?.name === "paste-start" || (!key?.ctrl && !key?.meta && /^\P{C}/u.test(character ?? ""))) {
+					typeAhead.begin(t("queue.prompt"));
+				} else if (key?.name !== "escape" && !(key?.ctrl && ["c", "d"].includes(key.name))) {
+					drop();
+					return;
+				}
+			}
 			if (key?.name === "escape" && activeModelOperationController) {
 				key.name = "unbound";
 				key.ctrl = false;
@@ -1917,6 +1942,10 @@ async function main() {
 			}
 		};
 		const onKeypress = (character, key) => {
+			if (typeAhead.active) {
+				typeAhead.track();
+				return;
+			}
 			if (pasteState.active || pasteState.bulkInputChunk) return;
 			if (skipAutocompleteRefresh) {
 				skipAutocompleteRefresh = false;
@@ -1931,21 +1960,37 @@ async function main() {
 		terminal.on("SIGINT", () => terminal.close());
 		try {
 			for (;;) {
+				if (terminalClosed.signal.aborted) break;
+				const queued = queuedMessages.shift();
+				const draft = queued === undefined ? typeAhead.take() : null;
 				if (!firstPrompt) printTurnStatus();
 				firstPrompt = false;
 				let input;
 				submittedInputRows = null;
 				changeView.flush();
-				promptActive = true;
-				try {
-					input = await terminal.question(promptText(), { signal: terminalClosed.signal });
-				} catch {
-					break;
-				} finally {
-					promptActive = false;
+				if (queued !== undefined) {
+					input = queued;
+				} else {
+					promptActive = true;
+					try {
+						const answer = terminal.question(promptText(), { signal: terminalClosed.signal });
+						if (draft) {
+							Object.assign(terminal, draft);
+							terminal.prompt(true);
+						}
+						input = await answer;
+					} catch {
+						break;
+					} finally {
+						promptActive = false;
+					}
 				}
 				const inputRowsToClear = submittedInputRows;
 				submittedInputRows = null;
+				const showInput = () => {
+					if (queued === undefined) clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
+					printUserBubble(input);
+				};
 				if (autocompletePanelVisible) {
 					clearAutocompletePanelAfterSubmit();
 					autocompletePanelVisible = false;
@@ -1969,14 +2014,12 @@ async function main() {
 				selectedFileReferences.clear();
 				try {
 					if (userCommand) {
-						clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
-						printUserBubble(input);
+						showInput();
 						await runUserShellCommand(userCommand);
 						continue;
 					}
 					if (commandMatch) {
-						clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
-						printUserBubble(input);
+						showInput();
 						const command = findSlashCommand(commandMatch[1]);
 						if (!command) {
 							uiPrint(uiText(t("command.unknown", { name: commandMatch[1] }), "warning"));
@@ -1987,8 +2030,7 @@ async function main() {
 						if (outcome?.newConversation) firstPrompt = true;
 						continue;
 					}
-					clearSubmittedInput(input, promptVisibleLength(), inputRowsToClear);
-					printUserBubble(input);
+					showInput();
 					await sendMessage(input, { fileReferences });
 				} catch (error) {
 					printError(error);
@@ -1996,7 +2038,7 @@ async function main() {
 				await saveCurrentSession();
 			}
 			try {
-				removeWorktree = await confirmWorktreeExit(terminal);
+				removeWorktree = await confirmWorktreeExit(approvalTerminal);
 			} catch (error) {
 				// Changes that do not apply, or an answer cut off by Ctrl+C, must not be lost: keep the copy.
 				if (error?.name !== "AbortError") printError(error);

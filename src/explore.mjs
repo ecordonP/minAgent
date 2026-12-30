@@ -1,4 +1,5 @@
-import { missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
+import { runAgentTurn } from "./agent-turn.mjs";
+import { invalidArgumentsError } from "./tool-arguments.mjs";
 import { estimateMessageTokens, estimateTextTokens, joinUserMessages, shortenToolResults } from "./context.mjs";
 import { createReadTracker, withReadEvidence } from "./read-tracker.mjs";
 import { BUILTIN_TOOLS } from "./tools.mjs";
@@ -99,8 +100,8 @@ export async function exploreWorkspace(args, { workspaceAccess, complete, concur
 				requestCompletion: async (roundSignal, { toolChoice } = {}) => ({ ...await complete(joinUserMessages(messages), { signal: roundSignal, toolChoice }), streamed: false }),
 				async executeTool(name, input) {
 					if (!Object.hasOwn(run, name)) throw new Error(`Tool is not available: ${name}`);
-					const missing = missingArgumentsError(EXPLORER_TOOLS, name, input);
-					if (missing) throw new Error(missing);
+					const invalid = invalidArgumentsError(EXPLORER_TOOLS, name, input);
+					if (invalid) throw new Error(invalid);
 					return executeTool(name, input);
 				},
 				onToolResult(name, input, result) {

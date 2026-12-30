@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { MAX_TOOL_ROUNDS, missingArgumentsError, runAgentTurn } from "./agent-turn.mjs";
+import { MAX_TOOL_ROUNDS, runAgentTurn } from "./agent-turn.mjs";
+import { invalidArgumentsError } from "./tool-arguments.mjs";
 import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs";
 import { createCheckpointStore } from "./checkpoints.mjs";
 import { outsideReference } from "./command-scope.mjs";
@@ -196,8 +197,8 @@ export async function evaluateModel({ complete, signal, tasks = evaluationTasks,
 				async executeTool(name, args) {
 					stats.toolCalls += 1;
 					if (task.mode === "plan" && !PLAN_MODE_TOOLS.has(name)) stats.modeViolations += 1;
-					const missing = missingArgumentsError(tools, name, args);
-					if (missing) throw new Error(missing);
+					const invalid = invalidArgumentsError(tools, name, args);
+					if (invalid) throw new Error(invalid);
 					const result = await executeTrackedTool(name, args);
 					if (result?.repeatedRead) stats.repeatedReads += 1;
 					if (task.externalChange && !externalChangeDone && name === "read_file" && args.path === task.externalChange.path) {

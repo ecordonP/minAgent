@@ -5,7 +5,8 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_OUTPUT_LIMIT_RETRIES, missingArgumentsError, runAgentTurn } from "../src/agent-turn.mjs";
+import { MAX_OUTPUT_LIMIT_RETRIES, runAgentTurn } from "../src/agent-turn.mjs";
+import { invalidArgumentsError } from "../src/tool-arguments.mjs";
 import { createOpenAiClient, parseContextLimitError, propsEndpoint, repairToolArguments, retryDelayMs } from "../src/openai.mjs";
 import { applyTextEdit, createWorkspaceAccess, describeEditMismatch } from "../src/workspace.mjs";
 import { createCheckpointStore } from "../src/checkpoints.mjs";
@@ -821,11 +822,11 @@ test("approvals show the diff, accept y/n/a or feedback, and remember MCP choice
 test("empty or incomplete tool arguments get a specific error, and a failed edit allows rereading", async (t) => {
 	const tools = [{ type: "function", function: { name: "edit_file", parameters: { type: "object", required: ["path"] } } },
 		{ type: "function", function: { name: "list_directory", parameters: { type: "object" } } }];
-	assert.match(missingArgumentsError(tools, "edit_file", {}), /^edit_file was called with no arguments, so the required path was missing .*cut off or malformed/);
-	assert.equal(missingArgumentsError(tools, "edit_file", { old_text: "a" }), "edit_file is missing the required argument path; nothing was run. Received: old_text. Call it again with every required argument.");
-	assert.equal(missingArgumentsError(tools, "edit_file", { path: "a" }), null);
-	assert.equal(missingArgumentsError(tools, "list_directory", {}), null);
-	assert.equal(missingArgumentsError(tools, "unknown_tool", {}), null);
+	assert.match(invalidArgumentsError(tools, "edit_file", {}), /^edit_file was called with no arguments, so the required path was missing .*cut off or malformed/);
+	assert.equal(invalidArgumentsError(tools, "edit_file", { old_text: "a" }), "edit_file is missing the required argument path; nothing was run. Received: old_text. Call it again with every required argument.");
+	assert.equal(invalidArgumentsError(tools, "edit_file", { path: "a" }), null);
+	assert.equal(invalidArgumentsError(tools, "list_directory", {}), null);
+	assert.equal(invalidArgumentsError(tools, "unknown_tool", {}), null);
 
 	const root = await temporaryWorkspace(t);
 	const access = createWorkspaceAccess(root, "workspace");

@@ -133,6 +133,8 @@ When enabled, the inventory is refreshed before each model request. If the works
 
 Press `Tab` to go through the modes: plan, build, [YOLO](#yolo-mode), and [persistent](#persistent-goals); `Shift+Tab` goes back. When you return to build mode after the model saved plans with `write_plan`, your next message tells it which plan files were written, so "carry out the plan" is enough. `Up` and `Down` recall earlier inputs, including those from previous runs in the same workspace (the latest 200, saved in `.minagent/history/<workspace-hash>.json` in the MinAgent installation directory; inputs longer than 4,000 characters and answers to approval questions are not saved; the file is unencrypted, like saved sessions).
 
+You can write your next message while the model works: start typing, and a line for it opens below the output, which waits until you press Enter (the message is queued) or `Esc` (it is discarded). The model keeps working meanwhile. Queued messages, commands included, are sent in order when the current one finishes, also after you stop it with `Esc`; in persistent mode, when the goal ends. The activity line shows how many there are. An unfinished one moves to the prompt when the turn ends, and an approval question waits until you have sent or discarded it, so what you type never answers it by accident. The `@` and `/` menus open only at the main prompt.
+
 Start a line with `!` to run a command yourself, without the model: `!git status`, `!npm test`. It runs in the workspace with the terminal shell, needs no approval, works in both modes and with `TERMINAL_MODE=off`, stops after 300 seconds or when you press `Esc`, and shows the last 16 KiB of its output. The command and the last 8 KiB of its output (likely secrets redacted) are added as a note to your next message, so you can ask the model about the result.
 
 In Windows Terminal, the scrollback scrolls by line with `Ctrl+Shift+Up`/`Ctrl+Shift+Down` by default; you can bind `Ctrl+Up`/`Ctrl+Down` (`Terminal.ScrollUp`/`Terminal.ScrollDown`) and `Ctrl+PgUp`/`Ctrl+PgDn` (`Terminal.ScrollUpPage`/`Terminal.ScrollDownPage`) in its `settings.json` under `keybindings`. MinAgent cannot scroll the terminal itself.
@@ -416,4 +418,4 @@ The harder tasks are checked with code that the model does not see, so satisfyin
 
 ## License and notice
 
-MinAgent's own code is licensed under the [MIT License](LICENSE). See [NOTICE.md](NOTICE.md) for the Pi attribution. The project is a standalone implementation inspired by the Pi agent harness; it does not include Pi source files.
+MinAgent's own code is licensed under the [MIT License](LICENSE). See [NOTICE.md](NOTICE.md) for the attributions: it is based on [MinAgent by Nichonauta](https://github.com/Nichonauta/MinAgent). The project is a standalone implementation inspired by the Pi agent harness; it does not include Pi source files.

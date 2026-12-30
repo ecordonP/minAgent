@@ -24,20 +24,6 @@ export function assistantText(content) {
 	return content.filter((item) => item?.type === "text").map((item) => item.text ?? "").join("\n");
 }
 
-// Checks a call against its schema's required arguments. Returns an error text for the model, or null.
-// Empty arguments usually mean the endpoint could not parse the model's tool call (very long content or markup
-// inside the arguments), so that case gets its own advice.
-export function missingArgumentsError(tools, name, args) {
-	const required = tools.find((tool) => tool?.function?.name === name)?.function?.parameters?.required ?? [];
-	const missing = required.filter((key) => args[key] === undefined);
-	if (missing.length === 0) return null;
-	const list = missing.join(", ");
-	if (Object.keys(args).length === 0) {
-		return `${name} was called with no arguments, so the required ${list} ${missing.length === 1 ? "was" : "were"} missing and nothing was run. The tool call was probably cut off or malformed, which long content or markup in the arguments can cause. Call ${name} again with every argument; for a long change, split it into smaller edits, or use write_file for a full rewrite.`;
-	}
-	return `${name} is missing the required argument${missing.length === 1 ? "" : "s"} ${list}; nothing was run. Received: ${Object.keys(args).join(", ")}. Call it again with every required argument.`;
-}
-
 // Unparseable arguments become a tool error for the model. The recorded call is reset to "{}" so the history
 // stays valid JSON for endpoints that parse earlier tool calls when rendering the prompt.
 function parseCallArguments(call) {

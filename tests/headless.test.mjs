@@ -16,8 +16,9 @@ const sourceDirectory = fileURLToPath(new URL("../src", import.meta.url));
 
 // Runs a copy of MinAgent, so the test never reads the real .env or writes to the real .minagent/.
 // replies: one { text } or { tool, args } per model request, with finish for another finish_reason; or a function that
-// gets the request body and returns one. typed: lines entered one by one in a pretend terminal.
-async function runMinAgent(t, args, { replies = [], input = "", typed = [], env = {}, files = {}, setup = () => {} } = {}) {
+// gets the request body and returns one. typed: lines entered one by one in a pretend terminal. whileAnswering(send, number):
+// types during a request, before its reply.
+async function runMinAgent(t, args, { replies = [], input = "", typed = [], env = {}, files = {}, setup = () => {}, whileAnswering } = {}) {
 	const root = await mkdtemp(join(tmpdir(), "minagent-headless-test-"));
 	const workspace = join(root, "workspace");
 	await mkdir(workspace);
@@ -35,6 +36,10 @@ async function runMinAgent(t, args, { replies = [], input = "", typed = [], env 
 		}
 		requests.push(JSON.parse(body));
 		const reply = (typeof replies === "function" ? replies(requests.at(-1)) : replies[requests.length - 1]) ?? { text: "unexpected request" };
+		await whileAnswering?.(async (keys) => {
+			child.stdin.write(keys);
+			await new Promise((resolve) => setTimeout(resolve, keys === "\u001b" ? 700 : 60)); // Esc waits for the rest of a sequence
+		}, requests.length);
 		const delta = reply.tool
 			? { tool_calls: [{ index: 0, id: `call-${requests.length}`, function: { name: reply.tool, arguments: JSON.stringify(reply.args) } }] }
 			: { content: reply.text };
@@ -72,7 +77,8 @@ async function runMinAgent(t, args, { replies = [], input = "", typed = [], env 
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		child.stdin.write("\r");
 	}
-	child.stdin.end(input);
+	// With whileAnswering, the test itself types /exit.
+	if (!whileAnswering) child.stdin.end(input);
 	const [exitCode] = await closed;
 	return { exitCode, stdout, stderr, requests, workspace };
 }
@@ -295,4 +301,27 @@ test("-p --worktree leaves the project alone and returns a patch that applies", 
 	assert.equal(noRepository.exitCode, 1);
 	assert.match(JSON.parse(noRepository.stdout).error, /needs a Git repository/);
 	await assert.rejects(access(join(noRepository.workspace, "..", ".minagent", "worktrees")), { code: "ENOENT" });
+});
+
+test("messages written while the model works are queued, and never answer a question that appears meanwhile", async (t) => {
+	const question = (body) => body.messages.filter((message) => message.role === "user").at(-1).content;
+	const result = await runMinAgent(t, [], {
+		typed: ["start"],
+		replies: [{ text: "first answer" }, { tool: "run_terminal", args: { command: "echo ran > ran.txt" } }, { text: "second answer" }, { text: "third answer" }],
+		async whileAnswering(send, number) {
+			if (number === 1) {
+				for (const key of ["o", "n", "e", "\r", "x", "\u001b", "t", "w", "o", "\r"]) await send(key);
+			}
+			if (number === 4) for (const key of [..."/exit", "\r"]) await send(key);
+			// The draft is open when the approval question comes, so "y" and Enter belong to the draft.
+			if (number === 2) {
+				await send("y");
+				setTimeout(() => { void send("\r").then(() => send("n")).then(() => send("\r")); }, 700);
+			}
+		},
+	});
+	assert.equal(result.exitCode, 0, result.stderr);
+	assert.deepEqual(result.requests.map(question), ["start", "one", "two", "y"], result.stdout);
+	assert.match(result.requests[2].messages.filter((message) => message.role === "tool").at(-1).content, /^Permission denied by the user/);
+	await assert.rejects(readFile(join(result.workspace, "ran.txt")), /ENOENT/);
 });
