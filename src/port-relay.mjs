@@ -6,6 +6,28 @@ const MAX_LOCAL_PORTS = 10;
 // Apache, Apache with TLS, and MySQL, as XAMPP installs them.
 const DEFAULT_LOCAL_PORTS = [80, 443, 3306];
 
+export const OPEN_LOCAL_SERVERS_TOOL = {
+	type: "function",
+	function: {
+		name: "open_local_servers",
+		description: "Ask the user to let your commands reach servers running on their computer, such as Apache, PHP, and MySQL from XAMPP. They are unreachable from the sandbox until the user accepts; then they answer on 127.0.0.1. Call it as soon as a task needs such a server, instead of looking for another way or asking for WSL or Windows changes.",
+		parameters: {
+			type: "object",
+			properties: {
+				ports: { type: "array", items: { type: "integer" }, maxItems: MAX_LOCAL_PORTS, description: `Ports to open. Default: ${DEFAULT_LOCAL_PORTS.join(", ")} (Apache and MySQL)` },
+			},
+		},
+	},
+};
+
+// The ports argument of open_local_servers.
+export function requestedLocalPorts(value) {
+	if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) return DEFAULT_LOCAL_PORTS;
+	const ports = Array.isArray(value) ? parseLocalPorts(value.join(" ")) : null;
+	if (!ports?.length) throw new Error(`ports must be up to ${MAX_LOCAL_PORTS} port numbers.`);
+	return ports;
+}
+
 // IPv4 first, as MySQL accounts often allow only that; some development servers listen only on IPv6.
 const connectLocal = (port) => connect({
 	port, host: "localhost", autoSelectFamily: true, allowHalfOpen: true,

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSandboxMode } from "../src/config.mjs";
 import { createBackgroundProcesses } from "../src/background.mjs";
-import { parseLocalPorts } from "../src/port-relay.mjs";
+import { parseLocalPorts, requestedLocalPorts } from "../src/port-relay.mjs";
 import { createSandbox } from "../src/sandbox.mjs";
 import { buildBaseSystemPrompt } from "../src/system-prompt.mjs";
 import { runTerminalCommand } from "../src/terminal-command.mjs";
@@ -106,11 +106,16 @@ test("sandboxed commands reach only the local ports that the user opened, until 
 	};
 	const [port, other] = [await listen(), await listen()];
 	const get = (target) => `python3 -c "import urllib.request as u; print(u.urlopen('http://localhost:${target}/', timeout=5).read().decode())" 2>&1 | tail -1`;
-	assert.match(await run(get(port)), /unreachable|refused/, "closed at first");
+	assert.match(await run(get(port)), /refused[\s\S]*call open_local_servers/, "closed at first");
+	for (const command of ["curl -s http://localhost/", "curl -I http://localhost 2>&1 || echo no", "curl -s -o /dev/null -w '%{http_code}' http://localhost/ || echo no", "echo > /dev/tcp/127.0.0.1/3306"]) {
+		assert.match(await run(command), /call open_local_servers/, command);
+	}
+	assert.doesNotMatch(await run("echo fine"), /open_local_servers/);
 	await sandbox.openLocalPorts([port]);
 	assert.deepEqual(sandbox.localPorts, [port]);
 	const output = await run(`${get(port)}; ${get(other)}; timeout 2 bash -c 'echo > /dev/tcp/1.1.1.1/443'`);
 	assert.match(output, /hello localhost\n.*refused.*\n[\s\S]*Network is unreachable/);
+	assert.doesNotMatch(output, /open_local_servers/, "only while they are closed");
 	const echoed = await run(`python3 -c "
 import urllib.request as u, concurrent.futures as c
 data = b'0123456789' * 500000
@@ -138,6 +143,8 @@ s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect('/var/run/mysqld/m
 test("/localhost accepts on, off, or up to ten ports", () => {
 	assert.deepEqual(["on", " OFF ", "80", "80, 3306 80"].map(parseLocalPorts), [[80, 443, 3306], [], [80], [80, 3306]]);
 	for (const text of ["", "0", "65536", "80 x", "-1", "1 2 3 4 5 6 7 8 9 10 11"]) assert.equal(parseLocalPorts(text), null, text);
+	assert.deepEqual([undefined, [], [8080]].map(requestedLocalPorts), [[80, 443, 3306], [80, 443, 3306], [8080]]);
+	for (const value of ["80", ["off"], [0], [70000]]) assert.throws(() => requestedLocalPorts(value), /port numbers/);
 });
 
 test("a sandboxed command that is stopped leaves no changes", { skip }, async (t) => {
@@ -155,7 +162,7 @@ test("a sandbox that does not work is an error, never a fallback", async () => {
 	assert.deepEqual(sandbox.programs, ["git"]);
 	const promptFor = (value) => buildBaseSystemPrompt({ workspaceName: "w", workspaceListLimit: 0, terminalMode: "auto", terminalCommandShell: "cmd.exe", skillPromptContext: "", mcpConnections: { toolDefinitions: [], serverGuidance: [] }, sandbox: value }).at(-1).content;
 	const prompt = promptFor(sandbox);
-	assert.match(prompt, /bash in a Linux sandbox.*it has git;.*no network.*ask the user to type \/localhost on/);
+	assert.match(prompt, /bash in a Linux sandbox.*it has git;.*no network.*call open_local_servers/);
 	assert.doesNotMatch(prompt, /cmd\.exe/);
 	assert.match(promptFor({ mode: "on", programs: [], localPorts: [80, 3306] }), /no network, except the user's own servers on 127\.0\.0\.1, ports 80, 3306/);
 	assert.deepEqual([undefined, " on ", "network"].map(parseSandboxMode), ["off", "on", "network"]);

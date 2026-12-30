@@ -222,7 +222,7 @@ export function planFilePath(name) {
 
 // Runs one tool call: plan-mode guard, EDIT_MODE=ask approval, /undo checkpoints, terminal diff, and dispatch to the
 // workspace, run_terminal, skills, or MCP. Getters cover state that changes after startup.
-export function createToolRunner({ workspaceAccess, checkpoints, approvals, runTerminalCommand, getAgentMode, getInputModalities, getSkills, getMcpConnections, getSignal = () => undefined, todoList, checkProcess, explore }) {
+export function createToolRunner({ workspaceAccess, checkpoints, approvals, runTerminalCommand, getAgentMode, getInputModalities, getSkills, getMcpConnections, getSignal = () => undefined, todoList, checkProcess, explore, openLocalServers }) {
 	async function executeTool(name, args) {
 		if (getAgentMode() === "plan" && !PLAN_MODE_TOOLS.has(name)) {
 			throw new Error(`Plan mode only reads the workspace and writes plans, so ${name} was not run. Put the change in your plan instead; the user switches to build mode with Tab.`);
@@ -305,6 +305,9 @@ export function createToolRunner({ workspaceAccess, checkpoints, approvals, runT
 			case "explore":
 				if (!explore) throw new Error("Subagents are not available.");
 				return explore(args);
+			case "open_local_servers":
+				if (!openLocalServers) throw new Error("Commands do not run in the sandbox, so there is nothing to open.");
+				return openLocalServers(args);
 			case "check_process":
 				if (!checkProcess) throw new Error("There are no background processes.");
 				return checkProcess(args);

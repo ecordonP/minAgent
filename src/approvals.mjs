@@ -96,6 +96,16 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 		return null;
 	}
 
+	// Asks in every mode, also YOLO: local servers run outside the sandbox. Returns null, or the denial text for the model.
+	async function approveLocalPorts(ports) {
+		const terminal = requireTerminal("local server");
+		print("");
+		uiPrint(`${uiText(t("approve.localhostRequested"), "warning", true)} ${uiText(ports.join(", "), "pale")}`);
+		uiPrint(uiText(t("localhost.risk"), "warning"));
+		const answer = (await terminal.question(t("approve.localhostQuestion"))).trim().toLowerCase();
+		return ["y", "yes", "s", "si", "sí"].includes(answer) ? null : "Permission denied by the user. The local servers stay closed to your commands.";
+	}
+
 	// SKILLS_MODE=ask: asks before skill instructions or a skill resource enter the context. Returns null when the
 	// call may run, or the denial text for the model.
 	async function approveSkillCall(name, args) {
@@ -123,6 +133,7 @@ export function createApprovals({ ui, workspaceAccess, getTerminal, editMode = "
 		requestChange,
 		approveMcpCall,
 		approveOutsideRead,
+		approveLocalPorts,
 		approveSkillCall,
 		isMcpToolAllowed: (name) => approvedMcpTools.has(name),
 		isSkillAllowed: (name) => approvedSkills.has(name),

@@ -72,6 +72,10 @@ export async function runTerminalCommand(args, {
 	if (result.aborted) notes.push("Command stopped by the user.");
 	if (result.timedOut) notes.push(`Command stopped after ${timeoutSeconds} seconds.${timeoutSeconds < MAX_COMMAND_TIMEOUT_SECONDS ? ` If it only needs longer, run it again with a larger timeout_seconds (at most ${MAX_COMMAND_TIMEOUT_SECONDS}).` : ""} If it does not end by itself, such as a server, use background: true.`);
 	if (sandbox && (result.aborted || result.timedOut)) notes.push("Its file changes were discarded.");
+	// Models otherwise look for a way around, such as installing a server or changing WSL.
+	if (sandbox?.mode === "on" && sandbox.localPorts?.length === 0 && (LOCAL_SERVER_FAILURE.test(result.output) || (/\bcurl\b/.test(args.command) && (result.exitCode === 7 || /^000(?!\d)/m.test(result.output))))) {
+		notes.push("If this was meant to reach a server on the user's computer, such as Apache or MySQL, it is closed to your commands: call open_local_servers to ask the user to open it.");
+	}
 	if (result.outputLeftOpen) notes.push("A background process kept the output open and may still be running.");
 	if (result.truncated) notes.push("The middle of the output was left out. To see it, run a command that filters the output.");
 	return [
@@ -80,6 +84,9 @@ export async function runTerminalCommand(args, {
 		...notes,
 	].filter(Boolean).join("\n");
 }
+
+// curl, bash, Node.js, Python, PHP, and the MySQL client when nothing listens.
+const LOCAL_SERVER_FAILURE = /connection refused|ECONNREFUSED|could(?:n't| not) connect to|mysqld\.sock|\[2002\]/i;
 
 // Starts a command in shell, or in sandbox (sandbox.mjs) when given.
 export function spawnCommand(command, { shell, cwd, sandbox }) {

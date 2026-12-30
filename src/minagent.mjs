@@ -38,7 +38,7 @@ import { runVerification } from "./verification.mjs";
 import { createWorktree } from "./worktree.mjs";
 import { CHECK_PROCESS_TOOL, createBackgroundProcesses } from "./background.mjs";
 import { EXPLORE_TOOL, EXPLORER_TOOLS, exploreInstructions, explorerConcurrency, exploreWorkspace } from "./explore.mjs";
-import { localPortAnswers, parseLocalPorts } from "./port-relay.mjs";
+import { localPortAnswers, OPEN_LOCAL_SERVERS_TOOL, parseLocalPorts, requestedLocalPorts } from "./port-relay.mjs";
 import { createSandbox } from "./sandbox.mjs";
 import { setLanguage, t } from "./i18n.mjs";
 import { homedir } from "node:os";
@@ -278,10 +278,12 @@ async function initializeConfiguration() {
 		getSignal: () => activeModelOperationController?.signal,
 		todoList,
 		explore,
+		openLocalServers: sandbox?.mode === "on" ? openLocalServers : undefined,
 		checkProcess: (args) => backgroundProcesses.check(args, { signal: activeModelOperationController?.signal }),
 	});
 	if (terminalMode !== "off") {
 		tools.push(RUN_TERMINAL_TOOL, CHECK_PROCESS_TOOL);
+		if (sandbox?.mode === "on") tools.push(OPEN_LOCAL_SERVERS_TOOL);
 	}
 }
 
@@ -836,6 +838,28 @@ function setVerifyCommand(argument) {
 	uiPrint(uiText(t("verify.help", { retries: verifyRetries, session: argument ? t("verify.forSession") : "" }), "muted"));
 }
 
+async function setLocalPorts(ports) {
+	try {
+		await sandbox.openLocalPorts(ports);
+	} finally {
+		rebuildSystemPrompt();
+	}
+}
+
+// The open_local_servers tool: opens nothing without the user's answer.
+async function openLocalServers(args) {
+	const requested = requestedLocalPorts(args.ports);
+	const missing = requested.filter((port) => !sandbox.localPorts.includes(port));
+	if (missing.length > 0) {
+		const denial = await approvals.approveLocalPorts(missing);
+		if (denial) return denial;
+		await setLocalPorts([...sandbox.localPorts, ...missing]);
+	}
+	const answers = await Promise.all(requested.map(localPortAnswers));
+	const silent = requested.filter((_, index) => !answers[index]);
+	return `Open to your commands on 127.0.0.1: ports ${sandbox.localPorts.join(", ")}.${silent.length > 0 ? ` Nothing answers on ${silent.join(", ")}: ask the user to start that server.` : ""} They hold the user's real data: do not change or delete data that the user did not mention.`;
+}
+
 // /localhost: which servers of this computer the sandboxed commands reach. Only the user can open them.
 async function manageLocalPorts(argument) {
 	print("");
@@ -849,11 +873,7 @@ async function manageLocalPorts(argument) {
 		return;
 	}
 	if (ports) {
-		try {
-			await sandbox.openLocalPorts(ports);
-		} finally {
-			rebuildSystemPrompt();
-		}
+		await setLocalPorts(ports);
 		pendingModelNotes.push(ports.length > 0
 			? `The user opened their local servers to your commands: 127.0.0.1, ports ${ports.join(", ")}.`
 			: "The user closed the access of your commands to their local servers.");

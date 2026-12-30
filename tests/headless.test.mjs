@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCommandLine } from "../src/cli.mjs";
 import { outsideReference } from "../src/command-scope.mjs";
+import { createSandbox } from "../src/sandbox.mjs";
 import { goalClaim, runPersistentGoal } from "../src/persistent.mjs";
 
 const sourceDirectory = fileURLToPath(new URL("../src", import.meta.url));
@@ -74,6 +75,31 @@ async function runMinAgent(t, args, { replies = [], input = "", typed = [], env 
 	const [exitCode] = await closed;
 	return { exitCode, stdout, stderr, requests, workspace };
 }
+
+const noSandbox = await createSandbox({ mode: "on", rootDirectory: tmpdir() }).then(() => false, () => "No sandbox on this host");
+
+test("open_local_servers opens the ports only when the user says yes, also in YOLO", { skip: noSandbox }, async (t) => {
+	const local = createServer((_request, response) => response.end("from the host")).listen(0, "127.0.0.1");
+	await once(local, "listening");
+	t.after(() => local.close());
+	const { port } = local.address();
+	const ask = { tool: "open_local_servers", args: { ports: [port] } };
+	const fetchPage = { tool: "run_terminal", args: { command: `python3 -c "import urllib.request as u; print(u.urlopen('http://localhost:${port}/').read().decode())" 2>&1 | tail -1` } };
+	const { exitCode, stdout, requests } = await runMinAgent(t, [], {
+		env: { TERMINAL_SANDBOX: "on" },
+		typed: ["/mode yolo", "test it", "n", "again", "y", "/exit"],
+		replies: [fetchPage, ask, fetchPage, ask, fetchPage, { text: "done" }],
+	});
+	assert.equal(exitCode, 0, stdout);
+	const results = requests.at(-1).messages.filter((message) => message.role === "tool").map((message) => message.content);
+	assert.equal(results.length, 5, stdout);
+	assert.match(results[0], /refused[\s\S]*call open_local_servers/);
+	assert.match(results[1], /^Permission denied by the user/);
+	assert.match(results[2], /refused/, "still closed after a no");
+	assert.match(results[3], new RegExp(`^Open to your commands on 127\\.0\\.0\\.1: ports ${port}\\.`));
+	assert.match(results[4], /from the host/);
+	assert.match(requests.at(-1).messages[0].content, new RegExp(`except the user's own servers on 127\\.0\\.0\\.1, ports ${port}`));
+});
 
 test("/explore asks for subagents in one request, or in every message until it is turned off", async (t) => {
 	const typed = ["/explore who saves?", "plain", "/explore on", "always", "/mode persistent", "/explore a goal", "/mode build", "/explore off", "plain again", "/exit"];
